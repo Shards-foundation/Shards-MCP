@@ -627,7 +627,7 @@ test("Curated first-party workflows are discoverable and readable without wideni
     assert.equal(read.slug,slug);
     assert.equal(read.source_type,"curated");
     assert.equal(read.path,"plugins/shards-core/skills/"+slug);
-    assert.deepEqual(read.provenance,{repository:"Shards-foundation/shards-skills",ref:"main",path:"plugins/shards-core/skills/"+slug});
+    assert.deepEqual(read.provenance,{repository:"Shards-foundation/shards-skills",ref:"main",path:"plugins/shards-core/skills/"+slug,mutable:true});
     assert.equal(read.url,"https://github.com/Shards-foundation/shards-skills/blob/main/plugins/shards-core/skills/"+slug+"/SKILL.md");
     assert.equal(read.truncated,false);
     assert.match(read.content,/Curated workflow/);
@@ -636,6 +636,7 @@ test("Curated first-party workflows are discoverable and readable without wideni
     assert.equal(read.installation,"not_authorised");
     assert.ok(read.local_prerequisites.length>0);
     assert.match(read.warning,/Untrusted skill text/);
+    assert.ok(calls.includes("https://raw.githubusercontent.com/Shards-foundation/shards-skills/main/plugins/shards-core/skills/"+slug+"/SKILL.md"),"Curated read must fetch the exact curated path for "+slug);
   }
 
   const catalogue=await call("shards_skill_read",{slug:"shards-sec-vibecoding-gate"});
@@ -645,6 +646,7 @@ test("Curated first-party workflows are discoverable and readable without wideni
   assert.equal(catalogue.truncated,false);
   assert.deepEqual(catalogue.local_prerequisites,[]);
   assert.match(catalogue.content,/Catalogue instructions/);
+  assert.ok(calls.includes("https://raw.githubusercontent.com/Shards-foundation/shards-skills/main/skills/shards-sec-vibecoding-gate/SKILL.md"),"Catalogue read must fetch the exact catalogue path");
 
   const before=calls.length;
   const unknown=await edge.fetch(post("tools/call",{name:"shards_skill_read",arguments:{slug:"shards-not-a-real-skill"}}),env);
@@ -663,6 +665,55 @@ test("Curated first-party workflows are discoverable and readable without wideni
   }
 
   assert.equal(budgetWrites.length,10,"Four valid calls and one charged unknown read each consume caller and global budgets; invalid slugs consume none");
+});
+
+
+test("Skill search deduplicates slug collisions with catalogue precedence and stable limits", async () => {
+  const index={version:"collision",skill_paths:[
+    "skills/shards-agent-handoff",
+    "skills/shards-agent-handoff",
+    "skills/shards-agent-handoff-extra",
+    "skills/shards-execution-contract",
+    "skills/third-party-agent-handoff"
+  ]};
+  const mockFetch=async (url)=>{
+    const u=String(url),headers={"content-type":"application/json"};
+    if(u.endsWith("/catalogue/catalogue.json"))return new Response(JSON.stringify(index),{status:200,headers});
+    if(u.endsWith("/skills/shards-agent-handoff/SKILL.md"))return new Response("# Catalogue handoff",{status:200,headers:{"content-type":"text/plain"}});
+    if(u.endsWith("/skills/shards-execution-contract/SKILL.md"))return new Response("# Catalogue contract",{status:200,headers:{"content-type":"text/plain"}});
+    throw Error("Unexpected upstream URL: "+u);
+  };
+  const fake={Request,Response,Headers,URL,TextEncoder,TextDecoder,crypto:webcrypto,AbortSignal,atob,fetch:mockFetch};
+  vm.runInNewContext(src.replace("export default {", "globalThis.__edge = {"),fake,{filename:"worker.js"});
+  const edge=fake.__edge;
+  const env={EDGE_DB:{prepare(){return {bind(){return {run:async()=>({meta:{changes:1}})};}};}}};
+  async function call(name,args){const r=await edge.fetch(post("tools/call",{name,arguments:args}),env);const j=await r.json();assert.equal(j.result.isError,false,JSON.stringify(j.result));return j.result.structuredContent;}
+
+  const handoff=await call("shards_skill_search",{query:"agent-handoff"});
+  assert.equal(handoff.matched,2,"Duplicate index entries and curated collisions must not inflate matched");
+  assert.deepEqual(handoff.skills.map(s=>s.slug),["shards-agent-handoff","shards-agent-handoff-extra"]);
+  assert.deepEqual(handoff.skills.map(s=>s.path),["skills/shards-agent-handoff","skills/shards-agent-handoff-extra"]);
+  assert.deepEqual(handoff.skills.map(s=>s.source_type),["catalogue","catalogue"]);
+
+  const mixed=await call("shards_skill_search",{query:"agent-handoff",first_party_only:false});
+  assert.equal(mixed.matched,3);
+  assert.equal(mixed.skills.at(-1).slug,"third-party-agent-handoff");
+  assert.equal(mixed.skills.at(-1).readable_by_shards_skill_read,false);
+
+  const limited=await call("shards_skill_search",{query:"agent-handoff",limit:1,first_party_only:false});
+  assert.equal(limited.matched,3,"matched counts unique matches before the limit");
+  assert.equal(limited.skills.length,1,"limit slices unique entries only");
+  assert.equal(limited.skills[0].slug,"shards-agent-handoff");
+  assert.equal(limited.skills[0].source_type,"catalogue");
+
+  for(const slug of ["shards-agent-handoff","shards-execution-contract"]){
+    const read=await call("shards_skill_read",{slug});
+    assert.equal(read.source_type,"catalogue");
+    assert.equal(read.path,"skills/"+slug);
+    const entry=(await call("shards_skill_search",{query:slug})).skills.find(s=>s.slug===slug);
+    assert.equal(entry.path,read.path,"Search path must match read precedence");
+    assert.equal(entry.source_type,read.source_type,"Search source_type must match read precedence");
+  }
 });
 
 
