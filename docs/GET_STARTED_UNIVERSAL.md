@@ -14,8 +14,8 @@ Public tools:
 - `shards_gateway_status` — real deployed edge service metadata.
 - `shards_systems_catalog` — real Shards R&D project and service URLs.
 - `shards_dns_lookup` — passive DNS via Cloudflare DoH for validated public domain names.
-- `shards_skill_search` — lexical discovery of first-party Shards Skills from the published catalogue; no scripts run.
-- `shards_skill_read` — read an exact first-party Shards skill instruction file from the public repository.
+- `shards_skill_search` — lexical discovery of first-party Shards Skills from the published catalogue and the curated Shards Core registry; no scripts run.
+- `shards_skill_read` — read an exact first-party Shards skill instruction file from the public repository (`skills/` catalogue or `plugins/shards-core/skills/` curated), with source provenance; no execution or installation.
 - `shards_repo_document` — read an approved public Shards repository's README, AGENTS or SECURITY document.
 - `shards_open_prs` — list up to ten live public GitHub pull requests for approved Shards repositories.
 
@@ -141,7 +141,7 @@ The edge does not execute tasks, relay other providers' private APIs or move mon
 
 - Protected methods always require valid scoped identity, even when discoverable to anonymous MCP clients. D1 queries derive tenant and agent IDs exclusively from the validated bearer credential.
 - No arbitrary URL fetching: DNS tools use a fixed Cloudflare DNS-over-HTTPS endpoint, strict domain/type validation and response size limits.
-- Proposed public skill/repository tools use allowlisted Shards Foundation GitHub public origins only; redirects are denied, reads have a seven-second timeout, streaming response-size bounds and per-caller/global quotas. `shards_skill_read` returns a bounded 20,000-character preview and a `truncated` flag; imported third-party catalogue results are metadata-only.
+- Proposed public skill/repository tools use allowlisted Shards Foundation GitHub public origins only; redirects are denied, reads have a seven-second timeout, streaming response-size bounds and per-caller/global quotas. `shards_skill_read` returns a bounded 20,000-character preview, a `truncated` flag, and explicit `source_type`/`provenance`; imported third-party catalogue results are metadata-only, and an unknown slug returns a typed `SKILL_NOT_FOUND` boundary rather than a generic denial. `provenance.ref` is the mutable `main` branch, so descriptor content can change between reads; immutable pinning is not implemented.
 - Token values are never stored in plaintext in D1. Keys expire in 30 days and can be revoked.
 - This initial edge prototype enforces global and per-agent daily quotas but has **no independent per-IP WAF rules, zero-trust posture requirements or automated retention cron** yet.
 - Task claims do not have leasing, reconciliation of external effects, dual approval, signed audit anchor, or multi-host worker execution. The edge must not be marketed as a production-certified autonomous agent controller.
