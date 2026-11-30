@@ -589,6 +589,83 @@ test("Public research returns bounded live-source results from fixed GitHub orig
 });
 
 
+test("Curated first-party workflows are discoverable and readable without widening catalogue or execution surface", async () => {
+  const calls=[],budgetWrites=[];
+  const index={version:"test",skill_paths:["skills/shards-sec-vibecoding-gate","skills/third-party-import"]};
+  const curated={
+    "shards-agent-handoff":"# Agent handoff\n\nCurated workflow.",
+    "shards-execution-contract":"# Execution contract\n\nCurated workflow."
+  };
+  const mockFetch=async (url)=>{
+    const u=String(url);calls.push(u);
+    const headers={"content-type":"application/json"};
+    if(u.endsWith("/catalogue/catalogue.json"))return new Response(JSON.stringify(index),{status:200,headers});
+    if(u.endsWith("/skills/shards-sec-vibecoding-gate/SKILL.md"))return new Response("# Catalogue instructions",{status:200,headers:{"content-type":"text/plain"}});
+    for(const [slug,body] of Object.entries(curated)){
+      if(u.endsWith("/plugins/shards-core/skills/"+slug+"/SKILL.md"))return new Response(body,{status:200,headers:{"content-type":"text/plain"}});
+    }
+    throw Error("Unexpected upstream URL: "+u);
+  };
+  const fake={Request,Response,Headers,URL,TextEncoder,TextDecoder,crypto:webcrypto,AbortSignal,atob,fetch:mockFetch};
+  vm.runInNewContext(src.replace("export default {", "globalThis.__edge = {"),fake,{filename:"worker.js"});
+  const edge=fake.__edge;
+  const env={EDGE_DB:{prepare(sql){assert.match(sql,/route_budgets/);return {bind(...values){budgetWrites.push(values);return {run:async()=>({meta:{changes:1}})};}};}}};
+  async function call(name,args){const r=await edge.fetch(post("tools/call",{name,arguments:args}),env);const j=await r.json();assert.equal(j.result.isError,false,JSON.stringify(j.result));return j.result.structuredContent;}
+
+  const search=await call("shards_skill_search",{query:"handoff"});
+  assert.equal(search.matched,1);
+  assert.deepEqual(search.skills[0],{
+    slug:"shards-agent-handoff",
+    path:"plugins/shards-core/skills/shards-agent-handoff",
+    source_type:"curated",
+    readable_by_shards_skill_read:true,
+    url:"https://github.com/Shards-foundation/shards-skills/blob/main/plugins/shards-core/skills/shards-agent-handoff/SKILL.md"
+  });
+
+  for(const slug of ["shards-agent-handoff","shards-execution-contract"]){
+    const read=await call("shards_skill_read",{slug});
+    assert.equal(read.slug,slug);
+    assert.equal(read.source_type,"curated");
+    assert.equal(read.path,"plugins/shards-core/skills/"+slug);
+    assert.deepEqual(read.provenance,{repository:"Shards-foundation/shards-skills",ref:"main",path:"plugins/shards-core/skills/"+slug});
+    assert.equal(read.url,"https://github.com/Shards-foundation/shards-skills/blob/main/plugins/shards-core/skills/"+slug+"/SKILL.md");
+    assert.equal(read.truncated,false);
+    assert.match(read.content,/Curated workflow/);
+    assert.equal(read.access,"read_only_descriptor");
+    assert.equal(read.execution,"not_authorised");
+    assert.equal(read.installation,"not_authorised");
+    assert.ok(read.local_prerequisites.length>0);
+    assert.match(read.warning,/Untrusted skill text/);
+  }
+
+  const catalogue=await call("shards_skill_read",{slug:"shards-sec-vibecoding-gate"});
+  assert.equal(catalogue.source_type,"catalogue");
+  assert.equal(catalogue.path,"skills/shards-sec-vibecoding-gate");
+  assert.equal(catalogue.url,"https://github.com/Shards-foundation/shards-skills/blob/main/skills/shards-sec-vibecoding-gate/SKILL.md");
+  assert.equal(catalogue.truncated,false);
+  assert.deepEqual(catalogue.local_prerequisites,[]);
+  assert.match(catalogue.content,/Catalogue instructions/);
+
+  const before=calls.length;
+  const unknown=await edge.fetch(post("tools/call",{name:"shards_skill_read",arguments:{slug:"shards-not-a-real-skill"}}),env);
+  const unknownBody=await unknown.json();
+  assert.equal(unknownBody.result.isError,true);
+  assert.match(unknownBody.result.content[0].text,/SKILL_NOT_FOUND/);
+  assert.match(unknownBody.result.content[0].text,/plugins\/shards-core\/skills\//);
+  assert.match(unknownBody.result.content[0].text,/\.agents\/skills\/shards-not-a-real-skill\/SKILL\.md/);
+  assert.equal(calls.slice(before).filter(u=>u.includes("shards-not-a-real-skill")&&u.endsWith("/SKILL.md")).length,0,"Unknown slug must not fetch an upstream descriptor");
+
+  for(const slug of ["third-party-import","../private","shards-../SECRET"]){
+    const denied=await edge.fetch(post("tools/call",{name:"shards_skill_read",arguments:{slug}}),env);
+    const body=await denied.json();
+    assert.equal(body.result.isError,true,slug);
+    assert.match(body.result.content[0].text,/Invalid public research arguments/);
+  }
+
+  assert.equal(budgetWrites.length,10,"Four valid calls and one charged unknown read each consume caller and global budgets; invalid slugs consume none");
+});
+
+
 test("Public read streaming limit cancels an oversized source with no content-length", async () => {
   let cancelled=false,requested=false;
   const stream=new ReadableStream({
