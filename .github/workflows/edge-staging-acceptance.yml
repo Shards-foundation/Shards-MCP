@@ -4,6 +4,7 @@ on:
     paths:
       - '.gitignore'
       - 'deployment/cloudflare/staging/**'
+      - 'deployment/cloudflare/worker.js'
       - '.github/workflows/edge-staging-acceptance.yml'
   workflow_dispatch:
 permissions:

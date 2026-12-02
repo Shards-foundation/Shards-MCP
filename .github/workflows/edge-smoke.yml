@@ -121,7 +121,9 @@ jobs:
           test "$code" = 403
           code=$(curl -sS -o /dev/null -w '%{http_code}' "$URL")
           test "$code" = 405
-      - name: Verify real open tools and modern discovery
+      # Even public tools/call requests write D1 quota counters.
+      - name: Verify quota-charging production tools (manual only)
+        if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
           URL=https://mcp.shardsinc.co.uk/mcp
@@ -131,6 +133,10 @@ jobs:
           curl -fsS -X POST "$URL" -H 'Content-Type: application/json' \
             --data '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"shards_dns_lookup","arguments":{"domain":"example.com","type":"A"}}}' -o /tmp/dns.json
           node -e "const j=require('/tmp/dns.json');if(j.result.isError||j.result.structuredContent.domain!=='example.com'||!j.result.structuredContent.records.length)process.exit(1)"
+      - name: Verify modern discovery
+        run: |
+          set -euo pipefail
+          URL=https://mcp.shardsinc.co.uk/mcp
           curl -fsS -X POST "$URL" -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: server/discover' \
             --data '{"jsonrpc":"2.0","id":7,"method":"server/discover","params":{}}' -o /tmp/modern.json
           node -e "const j=require('/tmp/modern.json');if(j.result.protocolVersion!=='2026-07-28')process.exit(1)"

@@ -62,6 +62,13 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['message:read','t
             const row=state.tasks.find(t=>t.tenant_id===params[0]&&t.creator_id===params[1]&&t.request_key===params[2])||null;
             return snapshotBeforeConcurrentInsert('task',row);
           }
+          if(sql.startsWith("SELECT 1 FROM audit_events")){
+            const found=state.audits.some(a=>{
+              const [,agent,action,,object,tenant]=a.params;
+              return a.statement.includes("'recorded'")&&[tenant,agent,action,object].every((value,i)=>value===params[i]);
+            });
+            return found?{'1':1}:null;
+          }
           throw Error("Unexpected first query: "+sql);
         }
       };
@@ -76,17 +83,17 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['message:read','t
       const snapshot={messages:structuredClone(state.messages),tasks:structuredClone(state.tasks),audits:structuredClone(state.audits)};
       state.attemptedEffects++;
       let rows=[],effectChanged=1;
-      if(effect.sql.startsWith("INSERT OR IGNORE INTO agent_messages")){
+      if(effect.sql.startsWith("INSERT INTO agent_messages")){
         const [id,tenant_id,sender_id,recipient_id,body,created_at,request_key]=effect.params;
-        assert.match(audit.sql,/SELECT \?,tenant_id,\?,\?,id,\?,\? FROM agent_messages WHERE/);
-        assert.match(audit.sql,/AND changes\(\)=1/);
+        assert.match(audit.sql,/LEFT JOIN agent_messages AS matched ON matched.id=\? AND matched.tenant_id=\? AND matched.sender_id=\? WHERE changes\(\)=1/);
+        assert.deepEqual(audit.params.slice(4),[id,tenant_id,sender_id]);
         if(!state.messages.some(m=>m.tenant_id===tenant_id&&m.sender_id===sender_id&&m.request_key===request_key))
           state.messages.push({id,tenant_id,sender_id,recipient_id,body,created_at,request_key});
         else effectChanged=0;
-      }else if(effect.sql.startsWith("INSERT OR IGNORE INTO agent_tasks")){
+      }else if(effect.sql.startsWith("INSERT INTO agent_tasks")){
         const [id,tenant_id,creator_id,assignee_id,title,input_json,current_state,created_at,request_key]=effect.params;
-        assert.match(audit.sql,/SELECT \?,tenant_id,\?,\?,id,\?,\? FROM agent_tasks WHERE/);
-        assert.match(audit.sql,/AND changes\(\)=1/);
+        assert.match(audit.sql,/LEFT JOIN agent_tasks AS matched ON matched.id=\? AND matched.tenant_id=\? AND matched.creator_id=\? WHERE changes\(\)=1/);
+        assert.deepEqual(audit.params.slice(4),[id,tenant_id,creator_id]);
         if(!state.tasks.some(t=>t.tenant_id===tenant_id&&t.creator_id===creator_id&&t.request_key===request_key))
           state.tasks.push({id,tenant_id,creator_id,assignee_id,title,input_json,state:current_state,created_at,request_key});
         else effectChanged=0;
