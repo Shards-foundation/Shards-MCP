@@ -309,13 +309,15 @@ async function authenticate(request,env,operation='mcp_request'){
  return actor;
 }
 // Every protected mutation and its audit event must commit in the same D1 transaction.
-function auditForMatchingRow(env,actor,action,table,where,values){
-  // 'table' and 'where' are hardcoded call-site constants, never model/user arguments.
+function auditForMatchingRow(env,actor,action,table,objectId){
   if(!['agent_messages','agent_tasks'].includes(table))throw Error('Unsupported audited row type');
-  // D1 batch statements share one SQLite connection; changes() refers to the
-  // preceding INSERT OR IGNORE. Only the first successful insertion emits an audit.
-  const sql='INSERT INTO audit_events(id,tenant_id,agent_id,action,object_id,status,created_at) SELECT ?,tenant_id,?,?,id,?,? FROM '+table+' WHERE '+where+' AND changes()=1';
-  return env.EDGE_DB.prepare(sql).bind(crypto.randomUUID(),actor.id,action,...values,'recorded',new Date().toISOString());
+  const ownerColumn=table==='agent_messages'?'sender_id':'creator_id';
+  // In the batch, only the winning INSERT has changes()=1. For that INSERT,
+  // a missing scoped row leaves a NULL audit tenant and aborts the transaction.
+  const sql="INSERT INTO audit_events(id,tenant_id,agent_id,action,object_id,status,created_at) "
+    +"SELECT ?,matched.tenant_id,?,?,matched.id,'recorded',? FROM (SELECT 1) LEFT JOIN "
+    +table+" AS matched ON matched.id=? AND matched.tenant_id=? AND matched."+ownerColumn+"=? WHERE changes()=1";
+  return env.EDGE_DB.prepare(sql).bind(crypto.randomUUID(),actor.id,action,new Date().toISOString(),objectId,actor.tenant_id,actor.id);
 }
 function auditForTransition(env,actor,action,taskId){
   // If the immediately preceding UPDATE changes zero rows, the NOT NULL tenant
@@ -328,12 +330,22 @@ async function auditedMutation(env,mutation,auditStatement,allowIdempotentNoop=f
   let rows;
   try{rows=await env.EDGE_DB.batch([mutation,auditStatement])}
   catch(e){throw Error('Atomic mutation or audit unavailable')}
-  if(!Array.isArray(rows)||rows.length!==2||rows.some(r=>r?.success===false))
+  if(!Array.isArray(rows)||rows.length!==2||rows.some(r=>r?.success!==true))
     throw Error('Atomic mutation or audit unconfirmed');
   const effectChanges=rows[0]?.meta?.changes,auditChanges=rows[1]?.meta?.changes;
   if(effectChanges===1&&auditChanges===1)return rows[0];
   if(allowIdempotentNoop&&effectChanges===0&&auditChanges===0)return rows[0];
   throw Error('Atomic mutation or audit unconfirmed');
+}
+async function readAtomicRow(env,sql,params){
+  try{return await env.EDGE_DB.prepare(sql).bind(...params).first()}
+  catch{throw Error('Atomic mutation or audit unavailable')}
+}
+async function requireCreationAudit(env,actor,action,id){
+  // 'accepted' is the creation status used before transactional auditing.
+  const audit=await readAtomicRow(env,"SELECT 1 FROM audit_events WHERE tenant_id=? AND agent_id=? AND action=? AND object_id=? AND status IN ('recorded','accepted') LIMIT 1",
+    [actor.tenant_id,actor.id,action,id]);
+  if(!audit)throw Error('Atomic mutation or audit unconfirmed');
 }
 async function requireTaskState(env,actor,taskId,expectedState,denialMessage){
   // Perform a scoped precondition read for a deterministic ownership/state denial.
@@ -472,17 +484,23 @@ if(name==='shards_message_send'){
       throw Error('RECIPIENT_SCOPE_DENIED: recipient cannot read messages');
   }
   const query='SELECT id,body,recipient_id FROM agent_messages WHERE tenant_id=? AND sender_id=? AND request_key=?';
-  const prior=await env.EDGE_DB.prepare(query).bind(actor.tenant_id,actor.id,args.request_id).first();
-  if(prior){if(prior.body!==args.body||prior.recipient_id!==args.recipient_agent_id)throw Error('Idempotency key conflict');return result({id:prior.id,idempotent:true,delivered:true})}
+  const key=[actor.tenant_id,actor.id,args.request_id];
+  const prior=await readAtomicRow(env,query,key);
+  if(prior){
+    if(prior.body!==args.body||prior.recipient_id!==args.recipient_agent_id)throw Error('Idempotency key conflict');
+    await requireCreationAudit(env,actor,name,prior.id);
+    return result({id:prior.id,idempotent:true,delivered:true});
+  }
   const id=crypto.randomUUID(),now=new Date().toISOString();
-  const mutation=env.EDGE_DB.prepare('INSERT OR IGNORE INTO agent_messages(id,tenant_id,sender_id,recipient_id,body,created_at,request_key) VALUES(?,?,?,?,?,?,?)')
+  const mutation=env.EDGE_DB.prepare('INSERT INTO agent_messages(id,tenant_id,sender_id,recipient_id,body,created_at,request_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id,sender_id,request_key) DO NOTHING')
     .bind(id,actor.tenant_id,actor.id,args.recipient_agent_id,args.body,now,args.request_id);
-  const where='tenant_id=? AND sender_id=? AND request_key=? AND body=? AND recipient_id=?';
-  const auditRow=auditForMatchingRow(env,actor,name,'agent_messages',where,[actor.tenant_id,actor.id,args.request_id,args.body,args.recipient_agent_id]);
-  await auditedMutation(env,mutation,auditRow,true);
-  const row=await env.EDGE_DB.prepare(query).bind(actor.tenant_id,actor.id,args.request_id).first();
-  if(!row||row.body!==args.body||row.recipient_id!==args.recipient_agent_id)throw Error('Idempotency key conflict after concurrent insert');
-  return result({id:row.id,delivered:true,idempotent:row.id!==id});
+  const receipt=await auditedMutation(env,mutation,auditForMatchingRow(env,actor,name,'agent_messages',id),true);
+  const idempotent=receipt.meta.changes===0;
+  const row=await readAtomicRow(env,query,key);
+  if(!row||(!idempotent&&row.id!==id))throw Error('Atomic mutation or audit unconfirmed');
+  if(row.body!==args.body||row.recipient_id!==args.recipient_agent_id)throw Error('Idempotency key conflict after concurrent insert');
+  if(idempotent)await requireCreationAudit(env,actor,name,row.id);
+  return result({id:row.id,delivered:true,idempotent});
 }
 if(name==='shards_message_inbox'){const r=await env.EDGE_DB.prepare('SELECT id,sender_id,body,created_at FROM agent_messages WHERE tenant_id=? AND recipient_id=? ORDER BY created_at DESC LIMIT 20').bind(actor.tenant_id,actor.id).all();return result({messages:r.results||[]})}
 if(name==='shards_task_create'){
@@ -494,18 +512,24 @@ if(name==='shards_task_create'){
   if(!Array.isArray(assigneeScopes)||!assigneeScopes.includes('task:claim'))
     throw Error('ASSIGNEE_SCOPE_DENIED: assignee cannot claim tasks');
   const query='SELECT id,state,title,input_json,assignee_id FROM agent_tasks WHERE tenant_id=? AND creator_id=? AND request_key=?';
-  const prior=await env.EDGE_DB.prepare(query).bind(actor.tenant_id,actor.id,args.request_id).first();
+  const key=[actor.tenant_id,actor.id,args.request_id];
+  const prior=await readAtomicRow(env,query,key);
   const input=JSON.stringify(args.input);
-  if(prior){if(prior.title!==args.title||prior.input_json!==input||prior.assignee_id!==args.assignee_agent_id)throw Error('Task idempotency key conflict');return result({id:prior.id,state:prior.state,idempotent:true})}
+  if(prior){
+    if(prior.title!==args.title||prior.input_json!==input||prior.assignee_id!==args.assignee_agent_id)throw Error('Task idempotency key conflict');
+    await requireCreationAudit(env,actor,name,prior.id);
+    return result({id:prior.id,state:prior.state,idempotent:true});
+  }
   const id=crypto.randomUUID();
-  const mutation=env.EDGE_DB.prepare('INSERT OR IGNORE INTO agent_tasks(id,tenant_id,creator_id,assignee_id,title,input_json,state,created_at,request_key) VALUES(?,?,?,?,?,?,?,?,?)')
+  const mutation=env.EDGE_DB.prepare('INSERT INTO agent_tasks(id,tenant_id,creator_id,assignee_id,title,input_json,state,created_at,request_key) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,creator_id,request_key) DO NOTHING')
     .bind(id,actor.tenant_id,actor.id,args.assignee_agent_id,args.title,input,'queued',new Date().toISOString(),args.request_id);
-  const where='tenant_id=? AND creator_id=? AND request_key=? AND title=? AND input_json=? AND assignee_id=?';
-  const auditRow=auditForMatchingRow(env,actor,name,'agent_tasks',where,[actor.tenant_id,actor.id,args.request_id,args.title,input,args.assignee_agent_id]);
-  await auditedMutation(env,mutation,auditRow,true);
-  const row=await env.EDGE_DB.prepare(query).bind(actor.tenant_id,actor.id,args.request_id).first();
-  if(!row||row.title!==args.title||row.input_json!==input||row.assignee_id!==args.assignee_agent_id)throw Error('Task idempotency conflict after concurrent insert');
-  return result({id:row.id,state:row.state,idempotent:row.id!==id});
+  const receipt=await auditedMutation(env,mutation,auditForMatchingRow(env,actor,name,'agent_tasks',id),true);
+  const idempotent=receipt.meta.changes===0;
+  const row=await readAtomicRow(env,query,key);
+  if(!row||(!idempotent&&row.id!==id))throw Error('Atomic mutation or audit unconfirmed');
+  if(row.title!==args.title||row.input_json!==input||row.assignee_id!==args.assignee_agent_id)throw Error('Task idempotency conflict after concurrent insert');
+  if(idempotent)await requireCreationAudit(env,actor,name,row.id);
+  return result({id:row.id,state:row.state,idempotent});
 }
 if(name==='shards_task_inbox'){const r=await env.EDGE_DB.prepare('SELECT id,title,input_json,state,creator_id,created_at,claimed_at,completed_at,result_json FROM agent_tasks WHERE tenant_id=? AND assignee_id=? ORDER BY created_at DESC LIMIT 30').bind(actor.tenant_id,actor.id).all();return result({tasks:(r.results||[]).map(t=>({...t,input:JSON.parse(t.input_json),result:t.result_json?JSON.parse(t.result_json):null,input_json:undefined,result_json:undefined}))})}
 if(name==='shards_task_claim'){
