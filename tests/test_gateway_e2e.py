@@ -222,13 +222,17 @@ class GatewayInteropE2ETests(unittest.TestCase):
         self.assertEqual(self.assert_ok(worker, "message_poll")["messages"], [])
         self.assertTrue(self.assert_ok(admin, "audit_verify")["valid"])
 
-    def test_subprocess_stdio_bridge_scope_isolation_and_revocation(self):
+    def test_stdio_token_file_scope_isolation_and_revocation(self):
         env = os.environ.copy()
         env.pop("SHARDS_ADMIN_TOKEN", None)
         env.pop("SHARDS_ADMIN_TOKEN_FILE", None)
+        env.pop("SHARDS_AGENT_TOKEN", None)
+        token_file = Path(self.temp.name) / "observer.token"
+        token_file.touch(mode=0o600)
+        token_file.write_text(self.observer["token"] + "\n", encoding="ascii")
         env.update({
             "SHARDS_GATEWAY_URL": self.base_url,
-            "SHARDS_AGENT_TOKEN": self.observer["token"],
+            "SHARDS_AGENT_TOKEN_FILE": str(token_file),
         })
         packets = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize",
