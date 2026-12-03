@@ -16,7 +16,7 @@ Include exact commit/version, minimal reproducible environment, affected trust b
 ## Authentication and least privilege
 
 - Local bootstrap admin credential must be high-entropy and kept on the gateway **host only**, supplied via `SHARDS_ADMIN_TOKEN` or a protected `SHARDS_ADMIN_TOKEN_FILE`. Never pass it into any MCP/IDE/LLM client or browser.
-- Host-only `shards-mcp-admin` creates individual bearer credentials in exclusive owner-only files and revokes by agent ID. The network tool surface cannot register or revoke agents.
+- Host-only `shards-mcp-admin` creates individual bearer credentials in exclusive owner-only files and revokes by agent ID. The stdio bridge and connection doctors accept the path to the scoped credential via `SHARDS_AGENT_TOKEN_FILE`. Store it outside shared project directories. The network tool surface cannot register or revoke agents.
 - Local token digests are stored in SQLite. Agents cannot enrol wildcard/admin scope; tool discovery and every tool invocation apply the authenticated principal's scopes and owner constraints.
 - Remote listener explicitly requires `SHARDS_AUTH_MODE=oauth`, an HTTPS reverse proxy, pinned trusted JWT issuer/JWKS URI, exact resource audience and separately enrolled `oauth_subject`. The gateway is a **resource server**, not an authorisation server; it does not issue code/PKCE/refresh tokens. Local agent tokens are rejected in OAuth mode.
 - Console Google/GitHub/Discord sign-in is provider-subject allowlisted; it does not authorise gateway operations or implement tenant RBAC.

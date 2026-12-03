@@ -1,7 +1,7 @@
 """MCP stdio-to-HTTPS bridge for desktop and CLI agent runtimes.
 
-No credentials are read from JSON-RPC messages: SHARDS_AGENT_TOKEN and
-SHARDS_GATEWAY_URL are resolved from the local process environment.
+The local process environment selects the gateway URL and a scoped token
+or private token file. JSON-RPC messages cannot configure credentials.
 All requests are sent to the existing authenticated gateway, avoiding
 a second database writer or policy engine. Stdout is protocol-only.
 """
@@ -13,6 +13,7 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
+from .config import AgentTokenError, agent_token_from_environment
 from .core import canonical
 from .json_limits import enforce_json_depth
 from .worker import AgentClient
@@ -63,8 +64,13 @@ def request_line(client: AgentClient, line: str) -> str | None:
 
 
 def main() -> None:
-    client = AgentClient(os.getenv("SHARDS_GATEWAY_URL", "http://127.0.0.1:8787"),
-                         os.getenv("SHARDS_AGENT_TOKEN", ""))
+    try:
+        token = agent_token_from_environment()
+    except AgentTokenError as exc:
+        raise SystemExit(f"shards-mcp-stdio: {exc}") from None
+    except (OSError, UnicodeError, RuntimeError):
+        raise SystemExit("shards-mcp-stdio: cannot read agent token file") from None
+    client = AgentClient(os.getenv("SHARDS_GATEWAY_URL", "http://127.0.0.1:8787"), token)
     for line in sys.stdin:
         if not line.strip():
             continue

@@ -60,7 +60,7 @@ This is a **single-organisation private-preview** read interface. Anyone on the 
 1. Install the Python gateway/stdio bridge package on the machine where the IDE runs.
 2. Register a separate least-privilege agent credential on the trusted gateway host with `shards-mcp-admin`; never reuse the administrator token.
 3. Sign in to the console, select the IDE and transport, then copy the generated configuration into that client's MCP settings.
-4. Replace the credential placeholder using the client's protected secret mechanism. Do not commit secrets to workspace files.
+4. For stdio, replace the file path with the absolute path to the IDE’s private agent token file. For remote HTTP, use the client’s protected secret mechanism. Do not commit secrets to workspace files.
 5. Run `shards-mcp-doctor --protocol both --json` with the scoped credential from a trusted machine to verify server-side identity and permissions. Client-side verification must also be performed.
 
 For remote HTTP, use HTTPS and confirm that the chosen IDE supports the required MCP transport and authentication header handling. Some clients may use different configuration keys or require their own OAuth flow; examples are not claims of certified compatibility.

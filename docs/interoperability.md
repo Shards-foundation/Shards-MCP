@@ -122,15 +122,36 @@ production-certified integration.
 
 ## Desktop and CLI MCP clients
 
-Provision each agent with shards-mcp-admin, keeping its token private. In
-the MCP client's secret environment configure:
+For a local gateway, have the operator register a separate agent for the IDE
+with `shards-mcp-admin register --token-file` as described in the
+[onboarding guide](agent-onboarding.md). Keep that file in a private directory
+outside the project. A client that supports the `mcpServers` format can launch
+the installed bridge with this configuration. Replace both absolute paths with
+paths on the machine running the IDE.
 
-- SHARDS_GATEWAY_URL: e.g. http://127.0.0.1:8787 on a trusted local host
-- SHARDS_AGENT_TOKEN: the token for that agent, **never the admin token**
+```json
+{
+  "mcpServers": {
+    "shards": {
+      "command": "/absolute/path/to/venv/bin/shards-mcp-stdio",
+      "env": {
+        "SHARDS_GATEWAY_URL": "http://127.0.0.1:8787",
+        "SHARDS_AGENT_TOKEN_FILE": "/absolute/path/to/ide-agent.token"
+      }
+    }
+  }
+}
+```
 
-Launch shards-mcp-stdio from the client as its MCP stdio subprocess. On
-connection, call agent_identity and tools/list. The supplied mcp.json is a
-generic example; individual AI clients may require different configuration.
+Use a regular file with owner-only permissions on POSIX (for example, mode
+`0600`). The bridge reads the credential at startup. Restart it after replacing
+the file. A client secret store can still supply `SHARDS_AGENT_TOKEN`
+directly. Configure exactly one source and keep the host bootstrap credential
+out of the client environment.
+
+After connecting, run `tools/list` and call `agent_identity`. Check the returned
+agent ID and scopes against the registration receipt. Individual clients may
+use different configuration formats.
 
 ## Scoped dual-protocol connection diagnostic
 

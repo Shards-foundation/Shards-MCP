@@ -6,7 +6,7 @@ This repository includes Agent Plugins 1.0.0 portable metadata:
 
 The stdio command must be installed on PATH using the shards-mcp Python distribution before enabling this plugin. It does not start the persistent gateway automatically.
 
-Run a separately configured gateway first. For each AI client, provide SHARDS_GATEWAY_URL and an independently issued SHARDS_AGENT_TOKEN in that client's protected runtime environment, not in mcp.json or a repository. Do not inherit the gateway bootstrap administrator token. If either environment value is unavailable, the bridge fails closed.
+Run a separately configured gateway first. For each client, set `SHARDS_GATEWAY_URL` and point `SHARDS_AGENT_TOKEN_FILE` at its own private credential file. Clients with a secret store can supply `SHARDS_AGENT_TOKEN` directly. The bridge requires one credential source. Keep the bootstrap token on the gateway host. See the [stdio example](interoperability.md#desktop-and-cli-mcp-clients).
 
 Only MCP-capable clients that support local stdio processes can install this package without an adapter. Mobile or web hosted clients often require remote HTTPS MCP, which is not deployed in this repository.
 

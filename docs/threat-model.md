@@ -13,7 +13,7 @@
 | Malicious payload/prompt injection | Bounded JSON schema; deterministic reference worker | External custom agent may obey malicious text; enforce external policy/sandbox |
 | Message/task tampering | SQLite transactional mutations, idempotency, audit chain | Database owner can rewrite/re-hash; external immutable anchor required |
 | Repudiation | Actor-bound audit events and verifier attestations | Attestations are not independent real-world proof; custody of signing keys matters |
-| Information disclosure | Receiver/owner filtering, redacted logs, protected token files | Plaintext task/evidence in SQLite/backups; retention and encryption gaps |
+| Information disclosure | Receiver/owner filtering, redacted logs, private credential file paths in stdio client configuration | Plaintext task/evidence in SQLite/backups; retention and encryption gaps |
 | DoS/rate abuse | Bounded parser/connection semaphore | No robust edge quotas, WAF or per-agent rate limits |
 | SSRF/outbound abuse | Trusted JWKS URI pinned, worker URL HTTPS except loopback; no arbitrary HTTP execution | Future adapters need outbound allowlisting and DNS/rebinding tests |
 | Replay/double effects | Idempotency keys, atomic claims, expired lease quarantine | No exactly-once external effects; reconciliation required |
