@@ -27,6 +27,10 @@ SQLite WAL provides transactional claims and mutation-plus-audit commits **on on
 
 The default worker executes deterministic `echo`, `sha256` and `health` actions only, plus A2A text echo. Never interpret a received payload as shell, web, payments, deployment or trading authorisation. Claimed work cannot be cancelled/rolled back automatically. Success is `reported` until a distinct authorised verifier attests; expired leases require explicit external-effect reconciliation rather than retry.
 
+## Cloudflare Edge creation integrity
+
+The separate [Edge Worker](deployment/cloudflare/README.md) validates stored bearer grants against its enrolment rules. A task or message with an unconfirmed creation audit must remain quarantined for operator review. Preserve the original request identifier and evidence. Do not resend with a new key or insert a historical success event. Report integrity gaps privately without bearer material or message and task contents.
+
 ## Audit and backups
 
 Audit hash-chain entries are appended transactionally; application-level UPDATE/DELETE triggers reject ordinary edits. **A database owner can remove triggers and rewrite/re-hash the entire ledger.** Immutable independent off-host anchoring is required before claiming tamper-evidence against a privileged database attacker. Verification evidence and task payloads are stored in plaintext SQLite; sensitive deployments need encryption, minimisation and retention policies.

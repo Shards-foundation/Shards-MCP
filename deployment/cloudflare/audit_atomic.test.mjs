@@ -18,7 +18,7 @@ const recipient="agent_recipient_00001";
 const taskId="11111111-1111-4111-8111-111111111111";
 const reqId="req-audit-0001";
 
-function makeDB({auditFailure=false,task=null,recipientScopes=['message:read','task:claim'],recipientActive=true,recipientClient='agent',recipientCreator='a'.repeat(64),operatorDeleted=false,parallelKind=null}={}){
+function makeDB({auditFailure=false,task=null,recipientScopes=['agent:identity','message:read','task:claim'],recipientActive=true,recipientClient='agent',recipientCreator='a'.repeat(64),operatorDeleted=false,parallelKind=null}={}){
   const state={messages:[],tasks:task?[structuredClone(task)]:[],audits:[],batches:[],standaloneMutations:0,attemptedEffects:0,barrierReads:0};
   let releaseBarrier;
   const barrier=new Promise(resolve=>{releaseBarrier=resolve;});
@@ -74,8 +74,8 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['message:read','t
       };
     }}},
     async batch(stmts){
-      assert.equal(stmts.length,2,"effect and audit must be a single batch");
-      const [effect,audit]=stmts;
+      const [effect,audit,readback]=stmts;
+      assert.equal(stmts.length,effect.sql.startsWith("INSERT")?3:2,"effect, audit and creation proof must be a single batch");
       assert.match(audit.sql,/^INSERT INTO audit_events/);
       state.batches.push({effect:effect.sql,audit:audit.sql});
       // Model D1 transactional failure injection *after* the mutation has run.
@@ -84,6 +84,7 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['message:read','t
       state.attemptedEffects++;
       let rows=[],effectChanged=1;
       if(effect.sql.startsWith("INSERT INTO agent_messages")){
+        assert.match(effect.sql,/ON CONFLICT\(tenant_id,sender_id,request_key\) DO NOTHING$/);
         const [id,tenant_id,sender_id,recipient_id,body,created_at,request_key]=effect.params;
         assert.match(audit.sql,/LEFT JOIN agent_messages AS matched ON matched.id=\? AND matched.tenant_id=\? AND matched.sender_id=\? WHERE changes\(\)=1/);
         assert.deepEqual(audit.params.slice(4),[id,tenant_id,sender_id]);
@@ -91,6 +92,7 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['message:read','t
           state.messages.push({id,tenant_id,sender_id,recipient_id,body,created_at,request_key});
         else effectChanged=0;
       }else if(effect.sql.startsWith("INSERT INTO agent_tasks")){
+        assert.match(effect.sql,/ON CONFLICT\(tenant_id,creator_id,request_key\) DO NOTHING$/);
         const [id,tenant_id,creator_id,assignee_id,title,input_json,current_state,created_at,request_key]=effect.params;
         assert.match(audit.sql,/LEFT JOIN agent_tasks AS matched ON matched.id=\? AND matched.tenant_id=\? AND matched.creator_id=\? WHERE changes\(\)=1/);
         assert.deepEqual(audit.params.slice(4),[id,tenant_id,creator_id]);
@@ -120,7 +122,17 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['message:read','t
         throw Error("INJECTED_AUDIT_D1_FAILURE_AFTER_EFFECT");
       }
       if(effectChanged===1)state.audits.push({statement:audit.sql,params:audit.params});
-      return [{success:true,results:rows,meta:{changes:effectChanged}},{success:true,meta:{changes:effectChanged},results:[]}];
+      const receipts=[{success:true,results:rows,meta:{changes:effectChanged}},{success:true,meta:{changes:effectChanged},results:[]}];
+      if(readback){
+        const [id,tenant,owner]=effect.params;
+        const request=effect.params.at(-1);
+        assert.match(readback.sql,/EXISTS .*FROM audit_events/);
+        assert.deepEqual(readback.params,[id,audit.params[0],tenant,owner,audit.params[2],tenant,owner,request]);
+        const objects=effect.sql.startsWith("INSERT INTO agent_messages")?state.messages:state.tasks;
+        const value=objects.find(row=>row.tenant_id===tenant&&(row.sender_id??row.creator_id)===owner&&row.request_key===request);
+        receipts.push({success:true,results:[{...value,verified:1}],meta:{changes:0}});
+      }
+      return receipts;
     }
   };
   return {state,EDGE_DB:database};
@@ -160,7 +172,7 @@ test("Message write and its audit share one D1 transaction; audit failure leaves
 });
 test("Cannot send a message to a recipient without message:read",async()=>{
   const args={recipient_agent_id:recipient,body:"synthetic test",request_id:reqId};
-  for(const scopes of [[],["task:claim"],["message:send"],"INVALID_JSON",null]){
+  for(const scopes of [[],["task:claim"],["message:send"],["message:read"],["agent:identity","message:read",null],"INVALID_JSON",null]){
     const env=makeDB({recipientScopes:scopes});
     const denied=await runTool("shards_message_send",args,actor,env,request);
     assert.equal(denied.isError,true,"Recipient scopes "+JSON.stringify(scopes));
@@ -196,7 +208,7 @@ test("Agent may reply to the canonical, active human-operator workspace principa
 
 test("Cannot create a task for an assignee lacking task:claim",async()=>{
   const args={assignee_agent_id:recipient,title:"Synthetic task",input:{review:"only"},request_id:reqId};
-  for(const scopes of [[],["task:read"],["message:read"],"INVALID_JSON",null]){
+  for(const scopes of [[],["task:read"],["message:read"],["task:claim"],["agent:identity","task:claim",false],"INVALID_JSON",null]){
     const env=makeDB({recipientScopes:scopes});
     const denied=await runTool("shards_task_create",args,actor,env,request);
     assert.equal(denied.isError,true,"Assignee scopes "+JSON.stringify(scopes));

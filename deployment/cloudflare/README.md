@@ -85,9 +85,17 @@ curl -sS https://mcp.shardsinc.co.uk/mcp \
 
 A protected call without an enrolled token returns a structured MCP `isError` response with `AUTH_REQUIRED`; it does not silently succeed. A non-origin browser POST is rejected. The management route is covered by Cloudflare Access; unauthenticated web navigation redirects to its sign-in page.
 
+## Task and message creation in this source revision
+
+For `shards_task_create` and `shards_message_send`, the request key belongs to the tenant and creator or sender. Use the identical target and payload on replay, including task title and the serialized JSON input (property order matters). A different payload is denied. A confirmed retry returns the same ID with `idempotent: true` and the current task state or the original delivery acknowledgement.
+
+The D1 batch inserts the object, inserts its scoped creation event and verifies both before commit. It reuses the request-key lookup for this last step. The first two change counts must be `[1, 1]`, or `[0, 0]` for a concurrent duplicate. The readback changes zero rows. A missing or malformed response is ambiguous. Reconcile with the original key only. A matching creation event must have status `recorded` or the legacy `accepted`, with the same tenant, actor, action and object. A missing audit remains `UNAVAILABLE`. Preserve historical gaps for separate operator investigation.
+
+Run the locked local staging suite on the pinned Node version. Its mutation fixtures exercise this checkout, while historical staging fixtures use their own pinned revision. Hosted discovery and quota-consuming smoke calls require manual dispatch. Neither a source merge nor a local pass establishes hosted behavior.
+
 ## CI, acceptance and monitoring
 
-The workflow `.github/workflows/edge-smoke.yml` executes real public requests against production and checks the app source/client syntax, MCP initialise, modern discovery, tool listings, public tool execution, hostile Origin denial, invalid bearer denial and operator route protection.
+On manual dispatch, `.github/workflows/edge-smoke.yml` executes real public requests against production and checks the app source/client syntax, MCP initialise, modern discovery, tool listings, public tool execution, hostile Origin denial, invalid bearer denial and operator route protection.
 
 **Do not treat public smoke success as proof of complete operational readiness.** Additional acceptance required:
 - Actual signed administrator login, issue two nonidentical keys, verify different scopes, revoke one and prove immediate denial.
