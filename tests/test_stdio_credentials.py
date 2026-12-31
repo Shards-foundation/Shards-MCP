@@ -32,3 +32,118 @@ class StdioCredentialTests(unittest.TestCase):
                     self.assertIn(expected, process.stderr)
                     self.assertNotIn(token, process.stderr)
                     self.assertNotIn(str(source), process.stderr)
+
+
+from unittest.mock import patch, MagicMock
+from urllib.error import HTTPError, URLError
+import json
+from shards_mcp.config import agent_token_from_environment
+from shards_mcp.stdio import request_line
+from shards_mcp.worker import AgentClient
+
+
+def assert_no_credential_leak(test, token, *outputs):
+    test.assertTrue(all(token not in str(output) for output in outputs),
+                    "credential leak detected")
+
+
+class CredentialCanaries(unittest.TestCase):
+    def setUp(self):
+        self.token = "smcp_" + secrets.token_urlsafe(32)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "token"
+        self.path.touch(mode=0o600)
+        self.path.write_text(self.token)
+        self.client = AgentClient("http://127.0.0.1:1", self.token)
+        self.line = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+    def load(self, direct="", path=""):
+        with patch.dict(os.environ, {"SHARDS_AGENT_TOKEN": direct,
+                                    "SHARDS_AGENT_TOKEN_FILE": str(path)}):
+            return agent_token_from_environment()
+
+    def reject(self, direct="", path=""):
+        with self.assertRaises((ValueError, OSError)) as caught:
+            self.load(direct, path)
+        assert_no_credential_leak(self, self.token, caught.exception)
+
+    def test_cred_01_env_oversize(self):
+        self.reject(self.token * 100)
+
+    def test_cred_02_whitespace(self):
+        for char in ("\n", "\t", " ", "\r", "\x7f"):
+            self.reject(self.token + char + self.token)
+            self.path.write_text(self.token + char + self.token)
+            self.reject(path=self.path)
+
+    def test_cred_03_non_ascii(self):
+        self.reject(self.token + "é")
+        self.path.write_bytes(b"\xff")
+        self.reject(path=self.path)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink")
+    def test_cred_04_symlink(self):
+        link = self.path.with_suffix(".link")
+        link.symlink_to(self.path)
+        self.reject(path=link)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX modes")
+    def test_cred_05_permissions(self):
+        for mode in (0o644, 0o660, 0o777):
+            self.path.chmod(mode)
+            self.reject(path=self.path)
+
+    def test_cred_06_conflict(self):
+        self.reject(self.token, self.path)
+
+    def error_echo(self, error):
+        with patch.object(self.client.opener, "open", side_effect=error):
+            output = request_line(self.client, self.line)
+        assert_no_credential_leak(self, self.token, output)
+        self.assertIn("error", json.loads(output))
+
+    def test_cred_07_http_401(self):
+        self.error_echo(HTTPError(self.client.url, 401, self.token, {}, None))
+
+    def test_cred_08_http_403(self):
+        self.error_echo(HTTPError(self.client.url, 403, self.token, {}, None))
+
+    def test_cred_09_http_500(self):
+        self.error_echo(HTTPError(self.client.url, 500, self.token, {}, None))
+
+    def test_cred_10_exception(self):
+        self.error_echo(RuntimeError(self.token))
+
+    def test_cred_11_connection(self):
+        self.error_echo(URLError("Authorization: Bearer " + self.token))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX nofollow")
+    def test_cred_12_replacement(self):
+        original = os.open
+        target = self.path.with_suffix(".target")
+        target.write_text(self.token)
+        def swap(path, flags):
+            self.path.unlink()
+            self.path.symlink_to(target)
+            return original(path, flags)
+        with patch("shards_mcp.config.os.open", side_effect=swap):
+            self.reject(path=self.path)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO unavailable")
+    def test_cred_13_fifo(self):
+        fifo = self.path.with_suffix(".fifo")
+        os.mkfifo(fifo, 0o600)
+        self.reject(path=fifo)
+
+    def test_cred_14_success_echo(self):
+        for value in ({self.token: "key"}, {"nested": [self.token]}):
+            response = MagicMock()
+            response.status = 200
+            response.read.return_value = json.dumps({"jsonrpc":"2.0","id":1,
+                                                     "result":value}).encode()
+            with patch.object(self.client.opener, "open") as opened:
+                opened.return_value.__enter__.return_value = response
+                output = request_line(self.client, self.line)
+            assert_no_credential_leak(self, self.token, output)
+            self.assertIn("error", json.loads(output))

@@ -83,6 +83,17 @@ class OfficialSdkTests(unittest.TestCase):
 
         asyncio.run(asyncio.wait_for(run(), timeout=20))
 
+    def test_stdio_sdk_error_canary(self):
+        from shards_mcp.stdio import request_line
+        from shards_mcp.worker import AgentClient
+        from unittest.mock import patch
+        token = "smcp_" + secrets.token_urlsafe(32)
+        client = AgentClient("http://127.0.0.1:1", token)
+        with patch.object(client.opener, "open", side_effect=RuntimeError(token)):
+            result = request_line(client, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+        self.assertTrue(token not in result, "credential leak detected")
+        self.assertIn("error", json.loads(result))
+
     def test_official_client_handshake_tools_and_call(self):
         async def run():
             url = "http://127.0.0.1:%s/mcp" % self.server.server_port

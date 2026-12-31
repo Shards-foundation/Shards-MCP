@@ -19,6 +19,20 @@ from .json_limits import enforce_json_depth
 from .worker import AgentClient
 
 
+def contains_credential(value, token: str) -> bool:
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str) and token in item:
+            return True
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
 def request_line(client: AgentClient, line: str) -> str | None:
     try:
         enforce_json_depth(line)
@@ -38,6 +52,9 @@ def request_line(client: AgentClient, line: str) -> str | None:
     if len(raw) > 262144:
         return canonical({"jsonrpc": "2.0", "id": payload.get("id"),
                           "error": {"code": -32600, "message": "Request too large"}})
+    if contains_credential(payload, client.token):
+        return canonical({"jsonrpc": "2.0", "id": None,
+                          "error": {"code": -32600, "message": "Invalid JSON request"}})
     req = Request(client.url + "/mcp", raw, headers={
         "Authorization": "Bearer " + client.token,
         "Content-Type": "application/json",
@@ -50,9 +67,11 @@ def request_line(client: AgentClient, line: str) -> str | None:
             result = response.read(262145)
             if len(result) > 262144:
                 raise RuntimeError("gateway response exceeds maximum size")
-            json.loads(result)
+            decoded = json.loads(result)
+            if contains_credential(decoded, client.token):
+                raise RuntimeError("gateway response rejected")
             return result.decode("utf-8")
-    except (HTTPError, URLError, RuntimeError, ValueError) as exc:
+    except (HTTPError, URLError, RuntimeError, ValueError, OSError, RecursionError) as exc:
         # Do not forward gateway response bodies or credentials to stdout.
         if "id" not in payload:
             return None
@@ -70,7 +89,10 @@ def main() -> None:
         raise SystemExit(f"shards-mcp-stdio: {exc}") from None
     except (OSError, UnicodeError, RuntimeError):
         raise SystemExit("shards-mcp-stdio: cannot read agent token file") from None
-    client = AgentClient(os.getenv("SHARDS_GATEWAY_URL", "http://127.0.0.1:8787"), token)
+    try:
+        client = AgentClient(os.getenv("SHARDS_GATEWAY_URL", "http://127.0.0.1:8787"), token)
+    except (ValueError, OSError, RuntimeError):
+        raise SystemExit("shards-mcp-stdio: invalid gateway configuration") from None
     for line in sys.stdin:
         if not line.strip():
             continue

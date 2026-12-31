@@ -57,14 +57,19 @@ def agent_token_from_environment(filename: str | None = None) -> str:
                 raise AgentTokenError("agent token must be a regular file of at most 4096 bytes")
             if os.name == "posix" and info.st_mode & 0o077:
                 raise AgentTokenError("agent token file must not be group/world accessible")
-            with os.fdopen(fd, "r", encoding="ascii") as stream:
+            with os.fdopen(fd, "r", encoding="ascii", newline="") as stream:
                 fd = -1
-                token = stream.read(4097).strip()
+                token = stream.read(4097)
+                # Token files written by the admin CLI may end in one newline.
+                if token.endswith("\n"):
+                    token = token[:-1]
         finally:
             if fd != -1:
                 os.close(fd)
     else:
         token = direct
+    if len(token) > 4096 or any(not 33 <= ord(ch) <= 126 for ch in token):
+        raise AgentTokenError("invalid agent token characters or size")
     if len(token) < 32:
         raise AgentTokenError("a scoped agent token of at least 32 characters is required")
     return token
