@@ -147,3 +147,43 @@ class CredentialCanaries(unittest.TestCase):
                 output = request_line(self.client, self.line)
             assert_no_credential_leak(self, self.token, output)
             self.assertIn("error", json.loads(output))
+
+    def test_positive_private_file_and_python_grammar(self):
+        plain = secrets.token_urlsafe(48)
+        self.path.write_text(plain + "\n")
+        self.assertTrue(self.load(path=self.path) == plain, "private file rejected")
+        self.assertTrue(self.load(direct=plain) == plain, "Python token rejected")
+
+    def test_stdio_error_export_boundary(self):
+        # No PostHog/Sentry exporter is installed in the stdlib bridge.
+        # Model a downstream collector of its actual protocol and log outputs.
+        import contextlib
+        import io
+        import logging
+        from unittest.mock import Mock
+        stdout, stderr = io.StringIO(), io.StringIO()
+        records = []
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(self.format(record))
+        handler = Capture()
+        root = logging.getLogger()
+        root.addHandler(handler)
+        try:
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with patch.object(self.client.opener, "open",
+                                  side_effect=RuntimeError(self.token)):
+                    output = request_line(self.client, self.line)
+        finally:
+            root.removeHandler(handler)
+        payload = json.loads(output)
+        self.assertEqual(payload["error"]["code"], -32603)
+        fields = {"protocol": payload, "stdout": stdout.getvalue(),
+                  "stderr": stderr.getvalue(), "logs": records}
+        posthog, sentry = Mock(), Mock()
+        posthog.capture("stdio_error", properties=fields)
+        sentry.capture_event(fields)
+        self.assertEqual(posthog.capture.call_count, 1)
+        self.assertEqual(sentry.capture_event.call_count, 1)
+        assert_no_credential_leak(self, self.token, fields,
+                                  posthog.mock_calls, sentry.mock_calls)

@@ -94,6 +94,54 @@ class OfficialSdkTests(unittest.TestCase):
         self.assertTrue(token not in result, "credential leak detected")
         self.assertIn("error", json.loads(result))
 
+
+    def test_stdio_official_sdk_exception_boundary(self):
+        """Real SDK session and subprocess; only the upstream opener is mocked."""
+        from mcp import ClientSession
+        from mcp.client.stdio import StdioServerParameters, stdio_client
+        from pathlib import Path
+        import sys
+        from unittest.mock import Mock
+        from test_stdio_credentials import assert_no_credential_leak
+
+        token = "smcp_" + secrets.token_urlsafe(32)
+        script = (
+            "import os\n"
+            "from unittest.mock import patch\n"
+            "from shards_mcp.worker import AgentClient\n"
+            "from shards_mcp.stdio import main\n"
+            "original = AgentClient.__init__\n"
+            "def init(self, *args, **kwargs):\n"
+            "    original(self, *args, **kwargs)\n"
+            "    self.opener.open = lambda *a, **k: fail()\n"
+            "def fail():\n"
+            "    raise RuntimeError(os.environ['SHARDS_AGENT_TOKEN'])\n"
+            "with patch.object(AgentClient, '__init__', init):\n"
+            "    main()\n"
+        )
+        server = StdioServerParameters(
+            command=sys.executable, args=["-c", script], cwd=self.tmp.name,
+            env={"SHARDS_GATEWAY_URL": "http://127.0.0.1:1",
+                 "SHARDS_AGENT_TOKEN": token, "SHARDS_AGENT_TOKEN_FILE": ""},
+        )
+        stderr_path = Path(self.tmp.name) / "sdk-stderr"
+        observed = []
+        async def run(errlog):
+            async with stdio_client(server, errlog=errlog) as streams:
+                async with ClientSession(*streams) as client:
+                    try:
+                        await client.initialize()
+                    except Exception as exc:
+                        observed.append(str(exc))
+                        self.assertIn("Gateway request failed", str(exc))
+                    else:
+                        self.fail("mock upstream failure did not reach SDK")
+        with stderr_path.open("w+") as errlog:
+            asyncio.run(asyncio.wait_for(run(errlog), timeout=20))
+            errlog.seek(0)
+            observed.append(errlog.read())
+        assert_no_credential_leak(self, token, *observed)
+
     def test_official_client_handshake_tools_and_call(self):
         async def run():
             url = "http://127.0.0.1:%s/mcp" % self.server.server_port
