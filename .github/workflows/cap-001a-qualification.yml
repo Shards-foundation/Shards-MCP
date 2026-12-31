@@ -1,0 +1,30 @@
+name: CAP-001A exact candidate qualification
+on:
+  push:
+    branches: [cap-001a-static-catalogue]
+    paths: ['.github/workflows/cap-001a-qualification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6946a2f11c2279a67a650af6ed365999ddccf44a
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Candidate identity and separation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 6946a2f11c2279a67a650af6ed365999ddccf44a
+          git rev-parse HEAD
+          sha256sum capabilities/catalogue.json capabilities/schema/capability-v1.schema.json capabilities/test_catalogue.py
+          git diff --exit-code aee357c06eb739f3900e5ef89e5f1b75184c70e6 HEAD -- deployment/cloudflare/worker.js
+      - name: Offline Python qualification
+        run: |
+          set -euo pipefail
+          python3 -c 'import jsonschema' || { echo 'HOLD: jsonschema unavailable'; exit 1; }
+          python3 -m unittest discover -s capabilities -p 'test_*.py' -v
