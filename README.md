@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/shards-mcp-banner.jpg"
+  <img src="./shards-mcp-banner.jpg"
        alt="Shards-MCP Gateway"
        width="100%" />
 </p>
