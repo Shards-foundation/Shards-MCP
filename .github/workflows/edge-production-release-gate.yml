@@ -92,7 +92,9 @@ jobs:
             console.log('PASS shards_pr_read');
             const blocked=await call('shards_agent_identity',{});
             if(blocked?.isError!==true||!blocked.content?.[0]?.text?.includes('AUTH_REQUIRED'))throw Error('Private tool exposed anonymously');
-            console.log('PASS private tool denial; release verification complete');
+            const taskBlocked=await call('shards_task_get',{task_id:'11111111-1111-4111-8111-111111111111'});
+            if(taskBlocked?.isError!==true||!taskBlocked.content?.[0]?.text?.includes('AUTH_REQUIRED'))throw Error('Task lookup exposed anonymously');
+            console.log('PASS private tool denial including task lookup; authenticated task lookup requires separate operator-approved fixture');
           })().catch(err=>{console.error(err);process.exitCode=1});
           NODE
       - name: Reconfirm same Cloudflare deployment remains active after all MCP checks

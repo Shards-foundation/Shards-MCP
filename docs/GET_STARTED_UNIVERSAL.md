@@ -19,8 +19,8 @@ Public tools:
 - `shards_repo_document` — read an approved public Shards repository's README, AGENTS or SECURITY document.
 - `shards_open_prs` — list up to ten live public GitHub pull requests for approved Shards repositories.
 - `shards_issue_read` — read one live public GitHub issue by exact number from an approved Shards repository, with a bounded 6,000-character body excerpt and an explicit untrusted-content note; pull requests are flagged, not mislabelled.
-- `shards_pr_read` — read one public pull request by number; returns exact head/base commit SHAs and bounded metadata, never a diff or a write.
-- `shards_commit_read` — read one public commit by its full 40-character SHA; returns a bounded message and parent SHAs, never file patches or credentials.
+- `shards_pr_read` — read one public pull request by number; returns exact head/base commit SHAs and bounded metadata, never a diff or a write. The mutable PR endpoint bypasses the Edge cache and includes a retrieval timestamp; independently recheck exact revisions before consequential actions.
+- `shards_commit_read` — read one public commit by its full 40-character SHA; returns a bounded message and parent SHAs; requests no file patches or GitHub credentials. Commit messages remain arbitrary untrusted text.
 
 New research capabilities remain **source-only until deployed**. They read fixed public GitHub origins and are not GitHub write permissions, private repository access, skill installation or agent authentication.
 
@@ -106,7 +106,7 @@ curl -sS https://mcp.shardsinc.co.uk/mcp \
   --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"example","version":"1.0"}}}'
 ```
 
-Then call `tools/list`, then `tools/call` with `name` `shards_gateway_status`. The proposed source supports **20 tools total**, 10 public and 10 credential-protected (21 with the optional Kernel bridge). The live inventory depends on the separately deployed Worker revision; MCP `tools/list` is authoritative.
+Then call `tools/list`, then `tools/call` with `name` `shards_gateway_status`. The proposed source supports **20 tools total**, 10 public and 10 credential-protected (21 with the optional Kernel bridge). The live inventory depends on the separately deployed Worker revision; MCP `tools/list` is authoritative. These counts describe the bearer tool inventory; the separate signed `/connect` route exposes the ten public tools plus `shards_user_identity` (eleven), not the private agent tools.
 
 ## Operator-issued agent identity — real authentication
 

@@ -54,7 +54,14 @@ test('enabled mode rejects a status missing the bridge', () => {
   );
 });
 
-test('both modes always enforce eight public names and hide every private tool from anonymous discovery', () => {
+test('both modes always enforce ten public names and hide every private tool from anonymous discovery', () => {
+  assert.equal(PUBLIC_NAMES.length,10);
+  assert.equal(new Set(PUBLIC_NAMES).size,10);
+  for(const name of ['shards_issue_read','shards_pr_read','shards_commit_read'])assert.ok(PUBLIC_NAMES.includes(name));
+  assert.ok(!PUBLIC_NAMES.includes('shards_task_get'));
+  assert.ok(BASE_PRIVATE_NAMES.includes('shards_task_get'));
+  assert.ok(!BASE_PRIVATE_NAMES.includes('shards_pr_read'));
+  assert.ok(!BASE_PRIVATE_NAMES.includes('shards_commit_read'));
   for (const mode of ['disabled', 'enabled']) {
     const expected = expectedPrivateNames(mode);
     assertExactNames(declared(expected), discovered(PUBLIC_NAMES), mode);

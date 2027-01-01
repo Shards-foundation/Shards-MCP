@@ -69,7 +69,7 @@ Any follow-on feature in that space must use one of two reviewed routes:
 Do not create a parallel D1 task authority, grant the edge approval or
 verification verdicts, or treat a stored task row as independent review
 evidence. `shards_task_get` returns untrusted task data to a creator or
-assignee only; it is not an approval, verification or checkpoint mechanism.
+assignee only; it is not an approval, verification or checkpoint mechanism. Its 20,000-character stored-field ceiling exceeds the current 3,500-character creation and completion limits. Lookup charges the existing scoped quota and authentication activity, but changes no task or audit state. The manual release gate verifies anonymous denial; a live authenticated participant fixture and its evidence remain a separate operator-approved production acceptance requirement.
 See [the task lifecycle skill](../../skills/task-lifecycle/SKILL.md), the
 [Python delegation allowlist](../../docs/task-delegation-allowlist.md) and the
 [architecture overview](../../docs/architecture.md).
@@ -148,7 +148,7 @@ Commercial deployment status: **experimental**, no public OAuth sign-in, no reta
 
 ## Edge rate limits and verification
 
-Public tools are constrained by a global daily D1 budget and a lower daily budget per caller. Caller keys are SHA-256 digests of the UTC day and Cloudflare-provided client IP, never raw IPs. DNS input is validated **before** budget charging; invalid input cannot exhaust the shared DNS quota. The caller budget is a best-effort availability control, not a substitute for account quotas, edge WAF enforcement, abuse monitoring or periodic D1 budget cleanup. `node --test deployment/cloudflare/worker.test.mjs` checks protocol negotiation, early DNS validation, per-caller budget partitioning and token-display formatting using isolated local mocks. These tests do not prove private agent/token E2E or a new Worker deployment.
+Public tools are constrained by a global daily D1 budget and a lower daily budget per caller. Caller keys are SHA-256 digests of the UTC day and Cloudflare-provided client IP, never raw IPs. DNS input is validated **before** budget charging; invalid input cannot exhaust the shared DNS quota. The caller budget is a best-effort availability control, not a substitute for account quotas, edge WAF enforcement, abuse monitoring or periodic D1 budget cleanup. `node --test deployment/cloudflare/worker.test.mjs` checks protocol negotiation, early DNS validation, per-caller budget partitioning and token-display formatting using isolated local mocks. These tests do not prove private agent/token E2E or a new Worker deployment. GitHub API reads share provider-side unauthenticated rate limits; per-tool D1 budgets do not guarantee upstream capacity. The PR/commit reader reports upstream 403/429/5xx as unavailable without automatic retry. PR reads bypass the Edge cache; commit reads may use bounded cache. A shared upstream rate-control mechanism requires separate design and qualification across all GitHub API tools.
 
 ## Public browser Live Lab
 

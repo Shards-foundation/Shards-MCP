@@ -618,7 +618,12 @@ test("Public research returns bounded live-source results from fixed GitHub orig
   assert.ok(calls.every(c=>c.url.startsWith("https://raw.githubusercontent.com/Shards-foundation/")||c.url.startsWith("https://api.github.com/repos/Shards-foundation/")));
   assert.ok(calls.every(c=>c.options.redirect==="manual"),"Cloudflare Workers supports manual redirects; all 3xx responses must fail closed");
   assert.ok(calls.every(c=>c.options.signal instanceof AbortSignal),"Each upstream request requires a timeout signal");
-  assert.ok(calls.every(c=>c.options.cf?.cacheEverything===true&&c.options.cf?.cacheTtl===300),"All public reads must enable bounded caching");
+  const fresh=calls.filter(c=>c.url.endsWith("/pulls/42"));
+  assert.equal(fresh.length,1);
+  assert.equal(fresh[0].options.cache,"no-store");
+  assert.equal(fresh[0].options.cf?.cacheTtl,0);
+  assert.equal(fresh[0].options.headers["cache-control"],"no-cache");
+  assert.ok(calls.filter(c=>!c.url.endsWith("/pulls/42")).every(c=>c.options.cf?.cacheEverything===true&&c.options.cf?.cacheTtl===300),"Other public reads retain bounded caching");
   assert.equal(budgetWrites.length,20,"Ten valid public calls must each charge caller and global D1 budgets");
   assert.equal(budgetWrites.filter(v=>String(v[1]).startsWith("public:")).length,10);
   assert.equal(budgetWrites.filter(v=>["shards_skill_search","shards_skill_read","shards_repo_document","shards_open_prs","shards_pr_read","shards_commit_read"].includes(v[1])).length,10);
@@ -1051,6 +1056,7 @@ test("Public PR and commit reads fail closed on upstream status, redirect and sh
     const j=await r.json();
     assert.equal(j.result.isError,true,JSON.stringify({args:c.arguments,result:j.result}));
     assert.match(j.result.content[0].text,c.match,JSON.stringify({args:c.arguments,text:j.result.content[0].text}));
+    if(c.match.source==="HTTP 429"||c.match.source==="HTTP 403")assert.match(j.result.content[0].text,/^UNAVAILABLE:/);
     assert.equal(fetched,1,"Each allowed public read performs exactly one bounded upstream request");
     assert.equal(writes.length,2,"Caller and global budgets are charged before the upstream request");
   }
@@ -1062,7 +1068,7 @@ test("shards_task_get enforces tenant and creator-or-assignee participation with
   const header={authorization:"Bearer smcp_"+"b".repeat(43)};
   const actor=(over={})=>({id:"creator-agent-01",tenant_id:"tenant-a",name:"creator",client:"test",scopes:JSON.stringify(["agent:identity","task:read"]),...over});
   const row=(over={})=>({tenant_id:"tenant-a",id:TASK,title:"Bounded task",input_json:JSON.stringify({canary:"task-input"}),state:"claimed",creator_id:"creator-agent-01",assignee_id:"worker-agent-01",created_at:"2026-01-01T00:00:00Z",claimed_at:"2026-01-02T00:00:00Z",completed_at:null,result_json:null,...over});
-  function makeEnv({who=actor(),store=[row()]}={}){
+  function makeEnv({who=actor(),store=[row()],fault=false}={}){
     const queries=[],writes=[];
     const EDGE_DB={
       prepare(sql){
@@ -1073,8 +1079,10 @@ test("shards_task_get enforces tenant and creator-or-assignee participation with
                 if(/FROM access_tokens/.test(sql))return who;
                 if(/FROM agent_tasks/.test(sql)){
                   queries.push({sql,values});
-                  const [id,tenant,caller]=values;
-                  const found=store.find(x=>x.id===id&&x.tenant_id===tenant&&(x.creator_id===caller||x.assignee_id===caller));
+                  assert.equal(sql,'SELECT id,title,input_json,state,creator_id,assignee_id,created_at,claimed_at,completed_at,result_json FROM agent_tasks WHERE id=? AND tenant_id=? AND (creator_id=? OR assignee_id=?)');
+                  if(fault)throw Error('private D1 canary');
+                  const [id,tenant,creator,assignee]=values;
+                  const found=store.find(x=>x.id===id&&x.tenant_id===tenant&&(x.creator_id===creator||x.assignee_id===assignee));
                   if(!found)return null;
                   const {tenant_id,...selected}=found;
                   return selected;
@@ -1122,6 +1130,11 @@ test("shards_task_get enforces tenant and creator-or-assignee participation with
   env=makeEnv({who:actor({id:"worker-agent-01"})});
   out=await callWith(env,{task_id:TASK});
   assert.equal(out.isError,false,"The assignee may read the same task");
+  assert.deepEqual(Array.from(env.queries[0].values),[TASK,"tenant-a","worker-agent-01","worker-agent-01"]);
+  env=makeEnv({fault:true});
+  out=await callWith(env,{task_id:TASK});
+  assert.equal(out.isError,true);
+  assert.equal(out.content[0].text,"UNAVAILABLE: Task storage unavailable");
 
   env=makeEnv({store:[row({tenant_id:"tenant-b"})]});
   const otherTenant=await callWith(env,{task_id:TASK});
