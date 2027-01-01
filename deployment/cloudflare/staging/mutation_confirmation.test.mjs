@@ -37,6 +37,8 @@ export default {
         if (fault === 'lost-receipt') throw Error('Synthetic lost D1 response after commit');
         if (fault === 'missing-audit-receipt') return [rows[0], {meta: rows[1].meta}, rows[2]];
         if (fault === 'missing-proof') return [rows[0], rows[1], {success: true, results: []}];
+        if (fault === 'bad-proof-meta') rows[2].meta.changes = 1;
+        if (fault === 'wrong-transition') rows[0].results[0].id = 'wrong-task';
         return rows;
       }
     };
@@ -147,14 +149,14 @@ test('task creation and owner-scoped transitions produce distinct audit records'
   toolError(await call(foreign, 'shards_task_claim', {task_id: id}), 'DENIED: Task unavailable, already claimed or not assigned');
   assert.deepEqual((await call(foreign, 'shards_task_inbox')).result.structuredContent.tasks, []);
   const claimed = await call(recipient, 'shards_task_claim', {task_id: id});
-  assert.deepEqual(claimed.changes, [1, 1]);
+  assert.deepEqual(claimed.changes, [1, 1, 0]);
   assert.equal(claimed.result.structuredContent.state, 'claimed');
   toolError(await call(recipient, 'shards_task_claim', {task_id: id}), 'DENIED: Task unavailable, already claimed or not assigned');
   const complete = {task_id: id, result: {done: true}};
   toolError(await call(sender, 'shards_task_complete', complete), 'DENIED: Task not claimed by this agent');
   toolError(await call(foreign, 'shards_task_complete', complete), 'DENIED: Task not claimed by this agent');
   const completed = await call(recipient, 'shards_task_complete', complete);
-  assert.deepEqual(completed.changes, [1, 1]);
+  assert.deepEqual(completed.changes, [1, 1, 0]);
   assert.equal(completed.result.structuredContent.state, 'completed');
   toolError(await call(recipient, 'shards_task_complete', {...complete, result: {done: false}}), 'DENIED: Task not claimed by this agent');
   const inbox = (await call(recipient, 'shards_task_inbox')).result.structuredContent;
@@ -188,7 +190,8 @@ test('mutation errors, audit errors and a missing audit match roll back', async 
 
 test('lost or malformed receipts stay unavailable until the same key proves a commit', async t => {
   const {call, counts} = await runtime(t);
-  for (const [fault, error] of [['lost-receipt', unavailable], ['missing-audit-receipt', unconfirmed], ['missing-proof', unconfirmed]]) {
+  for (const [fault, error] of [['lost-receipt', unavailable], ['missing-audit-receipt', unconfirmed],
+    ['missing-proof', unconfirmed], ['bad-proof-meta', unconfirmed]]) {
     const args = {...message, request_id: 'local-' + fault};
     const response = await call(sender, 'shards_message_send', args, fault);
     assert.deepEqual(response.changes, [1, 1, 0]);
@@ -198,7 +201,26 @@ test('lost or malformed receipts stay unavailable until the same key proves a co
     assert.equal(replay.result.structuredContent.idempotent, true);
     assert.equal(replay.changes, null);
   }
-  assert.deepEqual(await counts(), [3, 0, 3]);
+  assert.deepEqual(await counts(), [4, 0, 4]);
+});
+
+test('malformed transition receipts stay unconfirmed and can be reconciled by inbox and audit', async t => {
+  const {call, counts} = await runtime(t);
+  const {id} = (await call(sender, 'shards_task_create', task)).result.structuredContent;
+  const claim = {task_id: id};
+  toolError(await call(recipient, 'shards_task_claim', claim, 'wrong-transition'), unconfirmed);
+  const inbox = async () => (await call(recipient, 'shards_task_inbox')).result.structuredContent.tasks[0];
+  const claimed = await inbox();
+  assert.equal(claimed.id, id);
+  assert.equal(claimed.state, 'claimed');
+  const complete = {...claim, result: {done: true}};
+  toolError(await call(recipient, 'shards_task_complete', complete, 'missing-proof'), unconfirmed);
+  const completed = await inbox();
+  assert.equal(completed.state, 'completed');
+  assert.deepEqual(completed.result, complete.result);
+  const {events} = (await call(recipient, 'shards_audit_tail')).result.structuredContent;
+  assert.deepEqual(events.map(e => [e.action, e.object_id]).sort(), [['shards_task_claim', id], ['shards_task_complete', id]]);
+  assert.deepEqual(await counts(), [0, 1, 3]);
 });
 
 test('an old mutation without the matching creation audit stays unconfirmed', async t => {
@@ -217,8 +239,14 @@ test('an old mutation without the matching creation audit stays unconfirmed', as
   assert.deepEqual(await counts(), [1, 0, 3]);
 });
 
-test('a silent audit omission or deletion aborts the creation batch before commit', async t => {
-  const {db, call, counts} = await runtime(t);
+test('a silent audit omission, deletion or relabelling rolls back all four mutations', async t => {
+  const {db, call, auditRows, counts} = await runtime(t);
+  const create = async key => (await call(sender, 'shards_task_create', {...task, request_id: key})).result.structuredContent.id;
+  const queued = await create('queued-fixture');
+  const claimed = await create('claimed-fixture');
+  assert.equal((await call(recipient, 'shards_task_claim', {task_id: claimed})).result.isError, false);
+  const tasks = async () => (await db.prepare('SELECT * FROM agent_tasks ORDER BY id').all()).results;
+  const before = await tasks(), events = await auditRows();
   for (const trigger of [
     'BEFORE INSERT ON audit_events BEGIN SELECT RAISE(IGNORE); END',
     'AFTER INSERT ON audit_events BEGIN DELETE FROM audit_events WHERE id=NEW.id; END',
@@ -227,10 +255,38 @@ test('a silent audit omission or deletion aborts the creation batch before commi
     await db.prepare('CREATE TRIGGER omit_audit ' + trigger).run();
     for (const [name, args] of [['shards_task_create', task], ['shards_message_send', message]]) {
       toolError(await call(sender, name, args), unavailable);
-      assert.deepEqual(await counts(), [0, 0, 0]);
+      assert.deepEqual(await counts(), [0, 2, 3]);
     }
+    toolError(await call(recipient, 'shards_task_claim', {task_id: queued}), unavailable);
+    toolError(await call(recipient, 'shards_task_complete', {task_id: claimed, result: {done: true}}), unavailable);
+    assert.deepEqual(await tasks(), before);
+    assert.deepEqual(await auditRows(), events);
     await db.prepare('DROP TRIGGER omit_audit').run();
   }
+});
+
+test('post-write changes to the requested target, payload or result abort the batch', async t => {
+  const {db, call, counts} = await runtime(t);
+  for (const [table, update, name, args] of [
+    ['agent_messages', 'recipient_id=?', 'shards_message_send', message],
+    ['agent_messages', 'body=?', 'shards_message_send', message],
+    ['agent_tasks', 'assignee_id=?', 'shards_task_create', task],
+    ['agent_tasks', 'title=?', 'shards_task_create', task]
+  ]) {
+    const changed = update.replace('?', "'" + foreign + "'");
+    await db.prepare(`CREATE TRIGGER redirect AFTER INSERT ON ${table} BEGIN UPDATE ${table} SET ${changed} WHERE id=NEW.id; END`).run();
+    toolError(await call(sender, name, args), unavailable);
+    assert.deepEqual(await counts(), [0, 0, 0]);
+    await db.prepare('DROP TRIGGER redirect').run();
+  }
+  const {id} = (await call(sender, 'shards_task_create', task)).result.structuredContent;
+  assert.equal((await call(recipient, 'shards_task_claim', {task_id: id})).result.isError, false);
+  await db.prepare("CREATE TRIGGER rewrite AFTER UPDATE OF state ON agent_tasks BEGIN UPDATE agent_tasks SET result_json='{}' WHERE id=NEW.id; END").run();
+  toolError(await call(recipient, 'shards_task_complete', {task_id: id, result: {done: true}}), unavailable);
+  const [stored] = (await call(recipient, 'shards_task_inbox')).result.structuredContent.tasks;
+  assert.equal(stored.state, 'claimed');
+  assert.equal(stored.result, null);
+  assert.deepEqual(await counts(), [0, 1, 2]);
 });
 
 test('unrelated unique constraints surface as storage failures and leave no partial rows', async t => {

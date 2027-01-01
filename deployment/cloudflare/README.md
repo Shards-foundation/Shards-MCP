@@ -85,11 +85,15 @@ curl -sS https://mcp.shardsinc.co.uk/mcp \
 
 A protected call without an enrolled token returns a structured MCP `isError` response with `AUTH_REQUIRED`; it does not silently succeed. A non-origin browser POST is rejected. The management route is covered by Cloudflare Access; unauthenticated web navigation redirects to its sign-in page.
 
-## Task and message creation in this source revision
+## Task and message mutations in this source revision
 
 For `shards_task_create` and `shards_message_send`, the request key belongs to the tenant and creator or sender. Use the identical target and payload on replay, including task title and the serialized JSON input (property order matters). A different payload is denied. A confirmed retry returns the same ID with `idempotent: true` and the current task state or the original delivery acknowledgement.
 
-The D1 batch inserts the object, inserts its scoped creation event and verifies both before commit. It reuses the request-key lookup for this last step. The first two change counts must be `[1, 1]`, or `[0, 0]` for a concurrent duplicate. The readback changes zero rows. A missing or malformed response is ambiguous. Reconcile with the original key only. A matching creation event must have status `recorded` or the legacy `accepted`, with the same tenant, actor, action and object. A missing audit remains `UNAVAILABLE`. Preserve historical gaps for separate operator investigation.
+The D1 batch inserts the object, inserts its scoped creation event and verifies the target, payload and event before commit. The three change counts must be `[1, 1, 0]`, or `[0, 0, 0]` for a concurrent duplicate. A matching creation event must have status `recorded` or the legacy `accepted`, with the same tenant, actor, action and object. A missing audit remains `UNAVAILABLE`. Preserve historical gaps for separate operator investigation.
+
+For `shards_task_claim` and `shards_task_complete`, the batch updates the task, writes an `accepted` event and reads back the final assignment, state, result and exact audit ID. This adds one read per attempted transition. Only `[1, 1, 0]` with a verified result confirms the transition. A missing or altered event aborts the batch.
+
+A lost or malformed receipt can follow a committed transaction. Check the task inbox and audit trail before taking further action. For outgoing messages, obtain recipient confirmation if the sender's audit is inconclusive. Preserve the original creation key. Never automatically replay an uncertain write.
 
 Run the locked local staging suite on the pinned Node version. Its mutation fixtures exercise this checkout, while historical staging fixtures use their own pinned revision. Hosted discovery and quota-consuming smoke calls require manual dispatch. Neither a source merge nor a local pass establishes hosted behavior.
 

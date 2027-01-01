@@ -75,7 +75,7 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['agent:identity',
     }}},
     async batch(stmts){
       const [effect,audit,readback]=stmts;
-      assert.equal(stmts.length,effect.sql.startsWith("INSERT")?3:2,"effect, audit and creation proof must be a single batch");
+      assert.equal(stmts.length,3,"effect, audit and final proof must be a single batch");
       assert.match(audit.sql,/^INSERT INTO audit_events/);
       state.batches.push({effect:effect.sql,audit:audit.sql});
       // Model D1 transactional failure injection *after* the mutation has run.
@@ -123,11 +123,18 @@ function makeDB({auditFailure=false,task=null,recipientScopes=['agent:identity',
       }
       if(effectChanged===1)state.audits.push({statement:audit.sql,params:audit.params});
       const receipts=[{success:true,results:rows,meta:{changes:effectChanged}},{success:true,meta:{changes:effectChanged},results:[]}];
-      if(readback){
+      assert.match(readback.sql,/EXISTS .*FROM audit_events/);
+      if(effect.sql.startsWith("UPDATE agent_tasks")){
+        const [auditId,tenant,agent,action,object]=audit.params;
+        assert.match(readback.sql,/t.tenant_id=a.tenant_id AND t.assignee_id=a.agent_id/);
+        assert.deepEqual(readback.params,[auditId,tenant,agent,action,object,rows[0].state,
+          rows[0].state==="completed"?effect.params[1]:null]);
+        receipts.push({success:true,results:[{verified:1}],meta:{changes:0}});
+      }else{
         const [id,tenant,owner]=effect.params;
         const request=effect.params.at(-1);
-        assert.match(readback.sql,/EXISTS .*FROM audit_events/);
-        assert.deepEqual(readback.params,[id,audit.params[0],tenant,owner,audit.params[2],tenant,owner,request]);
+        const expected=effect.params.slice(3,effect.sql.startsWith("INSERT INTO agent_messages")?5:6);
+        assert.deepEqual(readback.params,[id,id,...expected,audit.params[0],tenant,owner,audit.params[2],tenant,owner,request]);
         const objects=effect.sql.startsWith("INSERT INTO agent_messages")?state.messages:state.tasks;
         const value=objects.find(row=>row.tenant_id===tenant&&(row.sender_id??row.creator_id)===owner&&row.request_key===request);
         receipts.push({success:true,results:[{...value,verified:1}],meta:{changes:0}});

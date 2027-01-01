@@ -328,27 +328,28 @@ function auditForMatchingRow(env,actor,action,table,objectId,auditId){
     +table+" AS matched ON matched.id=? AND matched.tenant_id=? AND matched."+ownerColumn+"=? WHERE changes()=1";
   return env.EDGE_DB.prepare(sql).bind(auditId,actor.id,action,new Date().toISOString(),objectId,actor.tenant_id,actor.id);
 }
-function auditForTransition(env,actor,action,taskId){
+function auditForTransition(env,actor,action,taskId,auditId){
   // If the immediately preceding UPDATE changes zero rows, the NOT NULL tenant
-  // constraint aborts the batch. Thus no successful audit-less transition is possible.
+  // constraint aborts the batch. The final read checks the inserted event itself.
   return env.EDGE_DB.prepare("INSERT INTO audit_events(id,tenant_id,agent_id,action,object_id,status,created_at) VALUES(?,CASE WHEN changes()=1 THEN ? ELSE NULL END,?,?,?,?,?)")
-    .bind(crypto.randomUUID(),actor.tenant_id,actor.id,action,taskId,'accepted',new Date().toISOString());
+    .bind(auditId,actor.tenant_id,actor.id,action,taskId,'accepted',new Date().toISOString());
 }
-async function auditedMutation(env,mutation,auditStatement,readback=null){
+async function auditedMutation(env,mutation,auditStatement,readback,allowDuplicate=false){
   if(typeof env.EDGE_DB?.batch!=='function')throw Error('Atomic D1 batch is unavailable');
-  const statements=[mutation,auditStatement];
-  if(readback)statements.push(readback);
+  const statements=[mutation,auditStatement,readback];
   let rows;
   try{rows=await env.EDGE_DB.batch(statements)}
   catch(e){throw Error('Atomic mutation or audit unavailable')}
-  if(!Array.isArray(rows)||rows.length!==statements.length||rows.some(r=>r?.success!==true))
+  if(!Array.isArray(rows)||rows.length!==statements.length||rows.some(r=>r?.success!==true)||
+     rows[2]?.meta?.changes!==0||!Array.isArray(rows[2].results)||rows[2].results.length!==1||
+     rows[2].results[0]?.verified!==1)
     throw Error('Atomic mutation or audit unconfirmed');
   const effectChanges=rows[0]?.meta?.changes,auditChanges=rows[1]?.meta?.changes;
   if(effectChanges===1&&auditChanges===1)return rows;
-  if(readback&&effectChanges===0&&auditChanges===0)return rows;
+  if(allowDuplicate&&effectChanges===0&&auditChanges===0)return rows;
   throw Error('Atomic mutation or audit unconfirmed');
 }
-async function auditedCreation(env,actor,action,table,id,mutation,query,key){
+async function auditedCreation(env,actor,action,table,id,mutation,query,key,expected){
   const auditId=crypto.randomUUID();
   const audit=auditForMatchingRow(env,actor,action,table,id,auditId);
   // Run the existing scoped readback before commit. A trigger can silently skip
@@ -357,15 +358,36 @@ async function auditedCreation(env,actor,action,table,id,mutation,query,key){
   // whose creation audit is checked separately on replay.
   // SQLite permits RAISE() only in triggers. Its documented integer overflow
   // in abs(INT64_MIN) aborts the batch only on the failing CASE branch.
+  const matches=table==='agent_messages'?"created.recipient_id=? AND created.body=?"
+    :"created.assignee_id=? AND created.title=? AND created.input_json=? AND created.state='queued'";
   const readback=env.EDGE_DB.prepare(
-    "SELECT created.*, CASE WHEN (changes()=0 AND created.id<>?) OR EXISTS (SELECT 1 FROM audit_events "
-    +"WHERE id=? AND tenant_id=? AND agent_id=? AND action=? AND object_id=created.id AND status='recorded') "
+    "SELECT created.*, CASE WHEN (changes()=0 AND created.id<>?) OR "
+    +"(changes()=1 AND created.id=? AND "+matches+" AND EXISTS (SELECT 1 FROM audit_events "
+    +"WHERE id=? AND tenant_id=? AND agent_id=? AND action=? AND object_id=created.id AND status='recorded')) "
     +"THEN 1 ELSE abs(-9223372036854775808) END AS verified FROM (SELECT 1) LEFT JOIN ("+query+") AS created ON 1"
-  ).bind(id,auditId,actor.tenant_id,actor.id,action,...key);
-  const [effect,,receipt]=await auditedMutation(env,mutation,audit,readback);
-  const row=receipt.results?.[0],idempotent=effect.meta.changes===0;
-  if(row?.verified!==1||!row.id||(!idempotent&&row.id!==id))throw Error('Atomic mutation or audit unconfirmed');
+  ).bind(id,id,...expected,auditId,actor.tenant_id,actor.id,action,...key);
+  const [effect,,receipt]=await auditedMutation(env,mutation,audit,readback,true);
+  const row=receipt.results[0],idempotent=effect.meta.changes===0;
+  if(!row.id||(idempotent?row.id===id:row.id!==id))throw Error('Atomic mutation or audit unconfirmed');
   return {row,idempotent};
+}
+async function auditedTransition(env,actor,action,taskId,mutation,state,resultJson=null){
+  const auditId=crypto.randomUUID();
+  const audit=auditForTransition(env,actor,action,taskId,auditId);
+  // UPDATE RETURNING precedes AFTER triggers. Check final ownership, state,
+  // result and the exact audit in the same D1 transaction before it can commit.
+  const proof=env.EDGE_DB.prepare(
+    "SELECT CASE WHEN changes()=1 AND EXISTS (SELECT 1 FROM audit_events a JOIN agent_tasks t "
+    +"ON t.id=a.object_id AND t.tenant_id=a.tenant_id AND t.assignee_id=a.agent_id "
+    +"WHERE a.id=? AND a.tenant_id=? AND a.agent_id=? AND a.action=? AND a.object_id=? "
+    +"AND a.status='accepted' AND t.state=? AND t.result_json IS ?) "
+    +"THEN 1 ELSE abs(-9223372036854775808) END AS verified"
+  ).bind(auditId,actor.tenant_id,actor.id,action,taskId,state,resultJson);
+  const [effect]=await auditedMutation(env,mutation,audit,proof);
+  const row=effect.results?.[0];
+  if(!Array.isArray(effect.results)||effect.results.length!==1||row?.id!==taskId||row.state!==state)
+    throw Error('Atomic mutation or audit unconfirmed');
+  return row;
 }
 async function readAtomicRow(env,sql,params){
   try{return await env.EDGE_DB.prepare(sql).bind(...params).first()}
@@ -524,7 +546,8 @@ if(name==='shards_message_send'){
   const id=crypto.randomUUID(),now=new Date().toISOString();
   const mutation=env.EDGE_DB.prepare('INSERT INTO agent_messages(id,tenant_id,sender_id,recipient_id,body,created_at,request_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id,sender_id,request_key) DO NOTHING')
     .bind(id,actor.tenant_id,actor.id,args.recipient_agent_id,args.body,now,args.request_id);
-  const {row,idempotent}=await auditedCreation(env,actor,name,'agent_messages',id,mutation,query,key);
+  const {row,idempotent}=await auditedCreation(env,actor,name,'agent_messages',id,mutation,query,key,
+    [args.recipient_agent_id,args.body]);
   if(row.body!==args.body||row.recipient_id!==args.recipient_agent_id)throw new ToolDenial('Idempotency key conflict after concurrent insert');
   if(idempotent)await requireCreationAudit(env,actor,name,row.id);
   return result({id:row.id,delivered:true,idempotent});
@@ -550,7 +573,8 @@ if(name==='shards_task_create'){
   const id=crypto.randomUUID();
   const mutation=env.EDGE_DB.prepare('INSERT INTO agent_tasks(id,tenant_id,creator_id,assignee_id,title,input_json,state,created_at,request_key) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,creator_id,request_key) DO NOTHING')
     .bind(id,actor.tenant_id,actor.id,args.assignee_agent_id,args.title,input,'queued',new Date().toISOString(),args.request_id);
-  const {row,idempotent}=await auditedCreation(env,actor,name,'agent_tasks',id,mutation,query,key);
+  const {row,idempotent}=await auditedCreation(env,actor,name,'agent_tasks',id,mutation,query,key,
+    [args.assignee_agent_id,args.title,input]);
   if(row.title!==args.title||row.input_json!==input||row.assignee_id!==args.assignee_agent_id)throw new ToolDenial('Task idempotency conflict after concurrent insert');
   if(idempotent)await requireCreationAudit(env,actor,name,row.id);
   return result({id:row.id,state:row.state,idempotent});
@@ -561,19 +585,16 @@ if(name==='shards_task_claim'){
   await requireTaskState(env,actor,args.task_id,'queued','Task unavailable, already claimed or not assigned');
   const mutation=env.EDGE_DB.prepare("UPDATE agent_tasks SET state='claimed',claimed_at=? WHERE id=? AND tenant_id=? AND assignee_id=? AND state='queued' RETURNING id,title,input_json,state")
     .bind(new Date().toISOString(),args.task_id,actor.tenant_id,actor.id);
-  const [out]=await auditedMutation(env,mutation,auditForTransition(env,actor,name,args.task_id))
-  const row=out.results?.[0];
-  if(!row)throw new ToolDenial('Task unavailable, already claimed or not assigned');
+  const row=await auditedTransition(env,actor,name,args.task_id,mutation,'claimed');
   return result({id:row.id,title:row.title,input:JSON.parse(row.input_json),state:row.state});
 }
 if(name==='shards_task_complete'){
   if(!/^[0-9a-f-]{36}$/.test(args.task_id)||!args.result||typeof args.result!=='object'||Array.isArray(args.result)||JSON.stringify(args.result).length>3500)throw new ToolDenial('Invalid task ID or result');
   await requireTaskState(env,actor,args.task_id,'claimed','Task not claimed by this agent');
+  const resultJson=JSON.stringify(args.result);
   const mutation=env.EDGE_DB.prepare("UPDATE agent_tasks SET state='completed',completed_at=?,result_json=? WHERE id=? AND tenant_id=? AND assignee_id=? AND state='claimed' RETURNING id,state")
-    .bind(new Date().toISOString(),JSON.stringify(args.result),args.task_id,actor.tenant_id,actor.id);
-  const [out]=await auditedMutation(env,mutation,auditForTransition(env,actor,name,args.task_id))
-  const row=out.results?.[0];
-  if(!row)throw new ToolDenial('Task not claimed by this agent');
+    .bind(new Date().toISOString(),resultJson,args.task_id,actor.tenant_id,actor.id);
+  const row=await auditedTransition(env,actor,name,args.task_id,mutation,'completed',resultJson);
   return result({id:row.id,state:row.state});
 }
 if(name==='shards_audit_tail'){const r=await env.EDGE_DB.prepare('SELECT action,object_id,status,created_at FROM audit_events WHERE tenant_id=? AND agent_id=? ORDER BY created_at DESC LIMIT 20').bind(actor.tenant_id,actor.id).all();return result({events:r.results||[]})}
