@@ -1,3 +1,9 @@
+<p align="center">
+  <img src="assets/shards-mcp-banner.jpg"
+       alt="Shards-MCP Gateway"
+       width="100%" />
+</p>
+
 # Shards-MCP Gateway
 
 [![Python CI](https://github.com/Shards-foundation/Shards-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/Shards-foundation/Shards-MCP/actions/workflows/ci.yml) [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
