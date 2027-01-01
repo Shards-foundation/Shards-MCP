@@ -534,7 +534,7 @@ test("Public research returns bounded live-source results from fixed GitHub orig
     calls.push({url:String(url),options});
     const headers={"content-type":"application/json"};
     if(String(url).endsWith("/catalogue/catalogue.json"))return new Response(JSON.stringify(index),{status:200,headers});
-    if(String(url).endsWith("/skills/shards-sec-vibecoding-gate/SKILL.md"))return new Response("# Real instructions, not executed",{status:200,headers:{"content-type":"text/plain"}});
+    if(String(url).endsWith("/skills/shards-sec-vibecoding-gate/SKILL.md"))return new Response("# Real instructions, not executed\n"+"x".repeat(24000),{status:200,headers:{"content-type":"text/plain"}});
     if(String(url).endsWith("/skills/"+longSlug+"/SKILL.md"))return new Response("# Readable long first-party slug\n"+"x".repeat(24000),{status:200,headers:{"content-type":"text/plain"}});
     if(String(url).endsWith("/Shards-MCP/main/AGENTS.md"))return new Response("# Agent rules",{status:200,headers:{"content-type":"text/plain"}});
     if(String(url).includes("/pulls?"))return new Response(JSON.stringify(Array.from({length:11},(_,i)=>({number:42+i,title:"Add tests "+i,body:"long-review-description".repeat(1200),html_url:"https://github.com/Shards-foundation/Shards-MCP/pull/"+(42+i),updated_at:"2026-11-15T00:00:00Z",draft:false}))),{status:200,headers});
@@ -563,16 +563,18 @@ test("Public research returns bounded live-source results from fixed GitHub orig
   assert.match(blockedBody.result.content[0].text,/Invalid public research arguments/);
   assert.equal(budgetWrites.length,chargedBeforeDeniedRead,"Denied import read must not charge D1 quota");
   assert.equal(calls.length,fetchedBeforeDeniedRead,"Denied import read must not fetch SKILL.md");
-  const longResult=await call("shards_skill_search",{query:"aaaa"});
+  const longResult=await call("shards_skill_search",{query:"aaaa",first_party_only:false});
   assert.equal(longResult.skills[0].slug,longSlug);
-  assert.equal(longResult.skills[0].readable_by_shards_skill_read,true);
-  const longRead=await call("shards_skill_read",{slug:longSlug});
-  assert.match(longRead.content,/Readable long/);
-  assert.equal(longRead.content.length,20000);
-  assert.equal(longRead.truncated,true);
+  assert.equal(longResult.skills[0].readable_by_shards_skill_read,false);
+  const longRead=await edge.fetch(post("tools/call",{name:"shards_skill_read",arguments:{slug:longSlug}}),env);
+  const longBody=await longRead.json();
+  assert.equal(longBody.result.isError,true);
+  assert.match(longBody.result.content[0].text,/^DENIED: SKILL_NOT_FOUND:/);
+  assert.ok(!calls.some(c=>c.url.endsWith("/skills/"+longSlug+"/SKILL.md")));
   const read=await call("shards_skill_read",{slug:"shards-sec-vibecoding-gate"});
   assert.match(read.content,/Real instructions/);
-  assert.equal(read.truncated,false);
+  assert.equal(read.content.length,20000);
+  assert.equal(read.truncated,true);
   const doc=await call("shards_repo_document",{repository:"Shards-MCP",document:"AGENTS.md"});
   assert.equal(doc.content,"# Agent rules");
   const prs=await call("shards_open_prs",{repository:"Shards-MCP"});
@@ -634,7 +636,7 @@ test("Curated first-party workflows are discoverable and readable without wideni
     assert.equal(read.access,"read_only_descriptor");
     assert.equal(read.execution,"not_authorised");
     assert.equal(read.installation,"not_authorised");
-    assert.ok(read.local_prerequisites.length>0);
+    assert.deepEqual(read.local_prerequisites,["trusted checkout of Shards-foundation/shards-skills","host permission before running any bundled script"]);
     assert.match(read.warning,/Untrusted skill text/);
     assert.ok(calls.includes("https://raw.githubusercontent.com/Shards-foundation/shards-skills/main/plugins/shards-core/skills/"+slug+"/SKILL.md"),"Curated read must fetch the exact curated path for "+slug);
   }
@@ -652,7 +654,9 @@ test("Curated first-party workflows are discoverable and readable without wideni
   const unknown=await edge.fetch(post("tools/call",{name:"shards_skill_read",arguments:{slug:"shards-not-a-real-skill"}}),env);
   const unknownBody=await unknown.json();
   assert.equal(unknownBody.result.isError,true);
-  assert.match(unknownBody.result.content[0].text,/SKILL_NOT_FOUND/);
+  assert.match(unknownBody.result.content[0].text,/^DENIED: SKILL_NOT_FOUND:/);
+  assert.match(unknownBody.result.content[0].text,/public catalogue \(skills\/\)/);
+  assert.match(unknownBody.result.content[0].text,/shards_skill_search/);
   assert.match(unknownBody.result.content[0].text,/plugins\/shards-core\/skills\//);
   assert.match(unknownBody.result.content[0].text,/\.agents\/skills\/shards-not-a-real-skill\/SKILL\.md/);
   assert.equal(calls.slice(before).filter(u=>u.includes("shards-not-a-real-skill")&&u.endsWith("/SKILL.md")).length,0,"Unknown slug must not fetch an upstream descriptor");
@@ -668,51 +672,84 @@ test("Curated first-party workflows are discoverable and readable without wideni
 });
 
 
-test("Skill search deduplicates slug collisions with catalogue precedence and stable limits", async () => {
+test("Skill search admits reviewed paths only, deduplicates collisions and exposes curated hits", async () => {
+  const calls=[];
   const index={version:"collision",skill_paths:[
-    "skills/shards-agent-handoff",
-    "skills/shards-agent-handoff",
-    "skills/shards-agent-handoff-extra",
-    "skills/shards-execution-contract",
-    "skills/third-party-agent-handoff"
+    "skills/shards-agent-handoff","skills/shards-agent-handoff",
+    "skills/shards-agent-handoff-extra","skills/shards-execution-contract",
+    "skills/third-party-agent-handoff","skills/shards-",
+    "skills/shards-sec-vibecoding-gate","skills/shards-sec-vibecoding-gate",
+    "skills/shards-task-contract","skills/shards-review-resolution"
   ]};
+  let outage=null;
   const mockFetch=async (url)=>{
-    const u=String(url),headers={"content-type":"application/json"};
-    if(u.endsWith("/catalogue/catalogue.json"))return new Response(JSON.stringify(index),{status:200,headers});
-    if(u.endsWith("/skills/shards-agent-handoff/SKILL.md"))return new Response("# Catalogue handoff",{status:200,headers:{"content-type":"text/plain"}});
-    if(u.endsWith("/skills/shards-execution-contract/SKILL.md"))return new Response("# Catalogue contract",{status:200,headers:{"content-type":"text/plain"}});
+    const u=String(url);calls.push(u);
+    if(u.endsWith("/catalogue/catalogue.json")){
+      if(outage==="http")return new Response("unavailable",{status:503});
+      if(outage==="invalid")return new Response('{"skill_paths":["../invalid"]}',{status:200});
+      return new Response(JSON.stringify(index),{status:200});
+    }
+    if(u.endsWith("/plugins/shards-core/skills/shards-agent-handoff/SKILL.md"))return new Response("# Curated handoff",{status:200});
+    if(u.endsWith("/skills/shards-sec-vibecoding-gate/SKILL.md"))return new Response("# Approved catalogue",{status:200});
     throw Error("Unexpected upstream URL: "+u);
   };
   const fake={Request,Response,Headers,URL,TextEncoder,TextDecoder,crypto:webcrypto,AbortSignal,atob,fetch:mockFetch};
   vm.runInNewContext(src.replace("export default {", "globalThis.__edge = {"),fake,{filename:"worker.js"});
   const edge=fake.__edge;
   const env={EDGE_DB:{prepare(){return {bind(){return {run:async()=>({meta:{changes:1}})};}};}}};
-  async function call(name,args){const r=await edge.fetch(post("tools/call",{name,arguments:args}),env);const j=await r.json();assert.equal(j.result.isError,false,JSON.stringify(j.result));return j.result.structuredContent;}
-
+  async function invoke(name,args){return (await (await edge.fetch(post("tools/call",{name,arguments:args}),env)).json()).result;}
+  async function call(name,args){const r=await invoke(name,args);assert.equal(r.isError,false,JSON.stringify(r));return r.structuredContent;}
   const handoff=await call("shards_skill_search",{query:"agent-handoff"});
-  assert.equal(handoff.matched,2,"Duplicate index entries and curated collisions must not inflate matched");
-  assert.deepEqual(handoff.skills.map(s=>s.slug),["shards-agent-handoff","shards-agent-handoff-extra"]);
-  assert.deepEqual(handoff.skills.map(s=>s.path),["skills/shards-agent-handoff","skills/shards-agent-handoff-extra"]);
-  assert.deepEqual(handoff.skills.map(s=>s.source_type),["catalogue","catalogue"]);
-
+  assert.equal(handoff.matched,1);
+  assert.equal(handoff.skills[0].source_type,"curated");
   const mixed=await call("shards_skill_search",{query:"agent-handoff",first_party_only:false});
   assert.equal(mixed.matched,3);
-  assert.equal(mixed.skills.at(-1).slug,"third-party-agent-handoff");
-  assert.equal(mixed.skills.at(-1).readable_by_shards_skill_read,false);
-
+  assert.deepEqual(mixed.skills.map(s=>s.readable_by_shards_skill_read),[true,false,false]);
   const limited=await call("shards_skill_search",{query:"agent-handoff",limit:1,first_party_only:false});
-  assert.equal(limited.matched,3,"matched counts unique matches before the limit");
-  assert.equal(limited.skills.length,1,"limit slices unique entries only");
-  assert.equal(limited.skills[0].slug,"shards-agent-handoff");
-  assert.equal(limited.skills[0].source_type,"catalogue");
-
-  for(const slug of ["shards-agent-handoff","shards-execution-contract"]){
-    const read=await call("shards_skill_read",{slug});
-    assert.equal(read.source_type,"catalogue");
-    assert.equal(read.path,"skills/"+slug);
-    const entry=(await call("shards_skill_search",{query:slug})).skills.find(s=>s.slug===slug);
-    assert.equal(entry.path,read.path,"Search path must match read precedence");
-    assert.equal(entry.source_type,read.source_type,"Search source_type must match read precedence");
+  assert.equal(limited.matched,3);
+  assert.equal(limited.skills.length,1);
+  assert.equal(limited.skills[0].source_type,"curated");
+  const broad=await call("shards_skill_search",{query:"shards"});
+  assert.ok(broad.skills.some(s=>s.source_type==="curated"));
+  assert.ok(broad.skills.some(s=>s.source_type==="catalogue"));
+  assert.ok(!broad.skills.some(s=>s.slug==="shards-"));
+  const all=await call("shards_skill_search",{query:"shards-",first_party_only:false,limit:1});
+  assert.equal(all.skills[0].slug,"shards-");
+  assert.equal(all.skills[0].readable_by_shards_skill_read,false);
+  const malformed=await invoke("shards_skill_read",{slug:"shards-"});
+  assert.equal(malformed.isError,true);
+  assert.match(malformed.content[0].text,/Invalid public research arguments/);
+  const approved=await call("shards_skill_search",{query:"shards-sec-vibecoding-gate"});
+  assert.equal(approved.matched,1);
+  assert.equal(approved.skills[0].source_type,"catalogue");
+  const read=await call("shards_skill_read",{slug:"shards-agent-handoff"});
+  assert.equal(read.source_type,"curated");
+  assert.equal(read.path,handoff.skills[0].path);
+  assert.match(read.content,/Curated handoff/);
+  const cat=await call("shards_skill_read",{slug:"shards-sec-vibecoding-gate"});
+  assert.equal(cat.path,approved.skills[0].path);
+  const denied=await invoke("shards_skill_read",{slug:"shards-agent-handoff-extra"});
+  assert.equal(denied.isError,true);
+  assert.match(denied.content[0].text,/^DENIED: SKILL_NOT_FOUND:/);
+  assert.ok(!calls.some(u=>u.endsWith("/skills/shards-agent-handoff-extra/SKILL.md")));
+  assert.ok(!calls.some(u=>u.endsWith("/main/skills/shards-agent-handoff/SKILL.md")));
+  for(const mode of ["http","invalid"]){
+    outage=mode;
+    const result=await call("shards_skill_search",{query:"handoff"});
+    assert.equal(result.partial,true);
+    assert.equal(result.catalogue_status,"unavailable");
+    assert.equal(result.catalogue_version,null);
+    assert.equal(result.matched,1);
+    const noMatch=await call("shards_skill_search",{query:"vibecoding"});
+    assert.equal(noMatch.partial,true);
+    assert.equal(noMatch.matched,0);
+    const fallback=await call("shards_skill_read",{slug:"shards-agent-handoff"});
+    assert.equal(fallback.source_type,"curated");
+    assert.equal(fallback.catalogue_status,"unavailable");
+    assert.match(fallback.warning,/curated fallback/);
+    const unavailable=await invoke("shards_skill_read",{slug:"shards-sec-vibecoding-gate"});
+    assert.equal(unavailable.isError,true);
+    assert.match(unavailable.content[0].text,/SKILL_CATALOGUE_UNAVAILABLE/);
   }
 });
 
