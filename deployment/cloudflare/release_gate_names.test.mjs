@@ -26,16 +26,16 @@ test('release gate exposes a default-disabled operator-selectable bridge mode', 
   assert.equal(/const privateNames=\[/.test(workflow), false);
 });
 
-test('disabled mode expects exactly nine protected tools and no bridge', () => {
+test('disabled mode expects exactly ten protected tools and no bridge', () => {
   const expected = expectedPrivateNames('disabled');
-  assert.equal(expected.length, 9);
+  assert.equal(expected.length, 10);
   assert.equal(expected.includes(BRIDGE_TOOL_NAME), false);
   assertExactNames(declared(expected), discovered(PUBLIC_NAMES), 'disabled');
 });
 
-test('enabled mode expects exactly ten protected tools including the bridge', () => {
+test('enabled mode expects exactly eleven protected tools including the bridge', () => {
   const expected = expectedPrivateNames('enabled');
-  assert.equal(expected.length, 10);
+  assert.equal(expected.length, 11);
   assert.equal(expected.includes(BRIDGE_TOOL_NAME), true);
   assertExactNames(declared(expected), discovered(PUBLIC_NAMES), 'enabled');
 });
@@ -43,18 +43,35 @@ test('enabled mode expects exactly ten protected tools including the bridge', ()
 test('disabled mode rejects a status that exposes the bridge', () => {
   assert.throws(
     () => assertExactNames(declared(expectedPrivateNames('enabled')), discovered(PUBLIC_NAMES), 'disabled'),
-    /not exactly 9/,
+    /not exactly 10/,
   );
 });
 
 test('enabled mode rejects a status missing the bridge', () => {
   assert.throws(
     () => assertExactNames(declared(expectedPrivateNames('disabled')), discovered(PUBLIC_NAMES), 'enabled'),
-    /not exactly 10/,
+    /not exactly 11/,
   );
 });
 
-test('both modes always enforce eight public names and hide every private tool from anonymous discovery', () => {
+test('both modes always enforce ten public names and hide every private tool from anonymous discovery', () => {
+  // Independent literal oracle: replacing a name in the production constants
+  // must fail even when the synthetic status/discovery fixtures use those constants.
+  const publicExpected = [
+    'shards_gateway_status','shards_systems_catalog','shards_dns_lookup',
+    'shards_skill_search','shards_skill_read','shards_repo_document',
+    'shards_open_prs','shards_issue_read','shards_pr_read','shards_commit_read',
+  ].sort();
+  const privateExpected = [
+    'shards_agent_identity','shards_agents_list','shards_message_send',
+    'shards_message_inbox','shards_task_create','shards_task_inbox',
+    'shards_task_get','shards_task_claim','shards_task_complete','shards_audit_tail',
+  ].sort();
+  assert.deepEqual(PUBLIC_NAMES,publicExpected);
+  assert.deepEqual(BASE_PRIVATE_NAMES,privateExpected);
+  assert.equal(BRIDGE_TOOL_NAME,'shards_kernel_issue_label');
+  assert.deepEqual(expectedPrivateNames('disabled'),privateExpected);
+  assert.deepEqual(expectedPrivateNames('enabled'),[...privateExpected,'shards_kernel_issue_label'].sort());
   for (const mode of ['disabled', 'enabled']) {
     const expected = expectedPrivateNames(mode);
     assertExactNames(declared(expected), discovered(PUBLIC_NAMES), mode);

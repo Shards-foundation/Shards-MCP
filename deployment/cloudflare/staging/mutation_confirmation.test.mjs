@@ -25,6 +25,8 @@ export default {
     let receipt;
     const EDGE_DB = {
       prepare(sql) {
+        if (fault === 'task-lookup' && sql.startsWith('SELECT id,title,input_json,state,creator_id,assignee_id,created_at'))
+          throw Error('D1_ERROR: local task lookup private canary');
         if (fault === 'eligibility' && sql.startsWith('SELECT id,scopes'))
           throw Error('D1_ERROR: local private eligibility canary');
         if (fault === 'audit-row-mismatch' && sql.startsWith('INSERT INTO audit_events'))
@@ -49,7 +51,7 @@ export default {
 };
 `;
 
-async function runtime(t) {
+async function runtime(t, additionalAgents = []) {
   const fetchMock = createFetchMock();
   fetchMock.disableNetConnect();
   const mf = new Miniflare({
@@ -65,7 +67,7 @@ async function runtime(t) {
     await db.prepare(sql).run();
   await db.prepare('INSERT INTO tenants(id,display_name,created_at) VALUES(?,?,?)').bind('foreign-tenant', 'Foreign fixture', created).run();
   const credentials = new Map();
-  for (const [index, id] of [sender, recipient, foreign].entries()) {
+  for (const [index, id] of [sender, recipient, foreign, ...additionalAgents].entries()) {
     const token = 'smcp_' + String(index + 1).repeat(64);
     credentials.set(id, token);
     await db.prepare('INSERT INTO agents(id,tenant_id,name,client,scopes,created_by,created_at) VALUES(?,?,?,?,?,?,?)')
@@ -385,4 +387,38 @@ test('eligibility errors are sanitized and exhausted quota stops before eligibil
     assert.equal(await db.prepare('SELECT used FROM route_budgets WHERE operation=?').bind(key).first('used'), 1500);
   }
   assert.deepEqual(await counts(), [0, 0, 0]);
+});
+
+test('exact task lookup uses real D1 participant and tenant predicates and distinguishes storage failure', async t => {
+  const observer = 'unrelated-local-agent';
+  const {db, call, counts} = await runtime(t, [observer]);
+  const createdTask = await call(sender, 'shards_task_create', task);
+  assert.equal(createdTask.result.isError, false);
+  const id = createdTask.result.structuredContent.id;
+  const foreignTask = '11111111-1111-4111-8111-111111111111';
+  const absent = '22222222-2222-4222-8222-222222222222';
+  await db.prepare("INSERT INTO agent_tasks(id,tenant_id,creator_id,assignee_id,title,input_json,state,created_at,request_key) VALUES(?,?,?,?,?,?,'queued',?,?)")
+    .bind(foreignTask,'foreign-tenant',sender,foreign,'foreign canary','{}',created,'local-task-get-canary').run();
+  const before = await counts();
+  const taskRows = async () => (await db.prepare('SELECT * FROM agent_tasks WHERE id IN (?,?) ORDER BY id').bind(id,foreignTask).all()).results;
+  const beforeRows = await taskRows();
+  assert.equal(beforeRows.length,2);
+  for (const who of [sender,recipient]) {
+    const read = await call(who,'shards_task_get',{task_id:id});
+    assert.equal(read.result.isError,false);
+    assert.equal(read.result.structuredContent.task.id,id);
+    assert.deepEqual(read.result.structuredContent.task.input,task.input);
+  }
+  for (const [who,taskId] of [[observer,id],[foreign,id],[sender,foreignTask],[sender,absent]])
+    toolError(await call(who,'shards_task_get',{task_id:taskId}),'DENIED: Task unavailable');
+  toolError(await call(sender,'shards_task_get',{task_id:id},'task-lookup'),'UNAVAILABLE: Task storage unavailable');
+  const anon = await call(null,'shards_task_get',{task_id:id});
+  assert.equal(anon.result.isError,true);
+  assert.match(anon.result.content[0].text,/^AUTH_REQUIRED:/);
+  await db.prepare('UPDATE agents SET scopes=? WHERE id=?').bind('["agent:identity"]',observer).run();
+  const denied = await call(observer,'shards_task_get',{task_id:id});
+  assert.equal(denied.result.isError,true);
+  assert.match(denied.result.content[0].text,/^AUTH_REQUIRED:/);
+  assert.deepEqual(await counts(),before,'Lookup does not create or delete business rows or audit');
+  assert.deepEqual(await taskRows(),beforeRows,'Lookup does not modify any target task field');
 });
