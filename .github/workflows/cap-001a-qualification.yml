@@ -4,11 +4,6 @@ on:
     branches: [main]
     paths: ['capabilities/**', '.github/workflows/cap-001a-qualification.yml']
   workflow_dispatch:
-    inputs:
-      base_sha:
-        description: Full base commit SHA for the separation check
-        required: true
-        type: string
 permissions:
   contents: read
 jobs:
@@ -17,7 +12,7 @@ jobs:
     timeout-minutes: 5
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
-      BASE: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
+      BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,14 +22,32 @@ jobs:
       - name: Candidate identity and separation
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            BASE=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
+          fi
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$BASE" != "$CANDIDATE"
+          git merge-base --is-ancestor "$BASE" HEAD
           git rev-parse HEAD "$BASE^{commit}"
           sha256sum capabilities/catalogue.json capabilities/schema/capability-v1.schema.json capabilities/test_catalogue.py
-          git diff --exit-code "$BASE"...HEAD -- deployment/cloudflare/ src/shards_mcp/
+          # CAP-001A is limited to static metadata and its offline qualification.
+          git diff --exit-code --name-only --no-renames "$BASE" HEAD -- . \
+            ':(exclude).github/workflows/cap-001a-qualification.yml' \
+            ':(exclude)capabilities/README.md' \
+            ':(exclude)capabilities/catalogue.json' \
+            ':(exclude)capabilities/schema/capability-v1.schema.json' \
+            ':(exclude)capabilities/test_catalogue.py'
       - name: Offline Python qualification
         run: |
           set -euo pipefail
           python3 --version
-          python3 -c 'from importlib.metadata import version; v = version("jsonschema"); print("jsonschema", v); raise SystemExit(not v.startswith("4."))'
-          python3 -m unittest discover -s capabilities -p 'test_*.py' -v
+          python3 -I - <<'PY'
+          from importlib.metadata import version
+          from jsonschema import Draft202012Validator
+          installed = version("jsonschema")
+          print("jsonschema", installed)
+          if not installed.startswith("4."):
+              raise SystemExit("HOLD: offline qualification requires jsonschema 4.x")
+          PY
+          python3 -I -m unittest discover -s capabilities -p 'test_*.py' -v
