@@ -1,6 +1,3 @@
-// Exact source-branch surface. Concurrent PR #56 adds an independent public
-// `shards_issue_read`; if it merges first, rebase these lists and the release
-// gate to the merged surface. Never infer a deployed count from this file.
 export const PUBLIC_NAMES = [
   'shards_gateway_status',
   'shards_systems_catalog',
@@ -9,6 +6,7 @@ export const PUBLIC_NAMES = [
   'shards_skill_read',
   'shards_repo_document',
   'shards_open_prs',
+  'shards_issue_read',
   'shards_pr_read',
   'shards_commit_read',
 ].sort();

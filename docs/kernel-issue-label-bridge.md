@@ -489,9 +489,9 @@ Keep the production bridge disabled until every gate below is satisfied.
    11 protected tools instead of 10. The manual production release gate now takes
    `bridge_mode`: `disabled` (default) expects exactly 10 and rejects the bridge;
    `enabled` expects exactly 11 including `shards_kernel_issue_label`. Both modes
-   always require exactly 9 public tools and no protected tool in anonymous
+   always require exactly 10 public tools and no protected tool in anonymous
    discovery. Select `enabled` only in the approved enablement rollout; leaving
-   the bridge disabled keeps the current 10-tool live gate valid.
+   the bridge disabled keeps the candidate 10-protected-tool gate valid.
 6. **No paid resources.** This change provisions no Cloudflare, Oracle, GitHub
    or paid resource. The operator uses existing infrastructure under separate
    approval.
