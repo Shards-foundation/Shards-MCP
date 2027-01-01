@@ -1,30 +1,40 @@
 name: CAP-001A exact candidate qualification
 on:
-  push:
-    branches: [cap-001a-static-catalogue]
-    paths: ['.github/workflows/cap-001a-qualification.yml']
+  pull_request:
+    branches: [main]
+    paths: ['capabilities/**', '.github/workflows/cap-001a-qualification.yml']
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Full base commit SHA for the separation check
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
   qualify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+      BASE: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 6946a2f11c2279a67a650af6ed365999ddccf44a
+          ref: ${{ env.CANDIDATE }}
           fetch-depth: 0
           persist-credentials: false
       - name: Candidate identity and separation
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 6946a2f11c2279a67a650af6ed365999ddccf44a
-          git rev-parse HEAD
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git rev-parse HEAD "$BASE^{commit}"
           sha256sum capabilities/catalogue.json capabilities/schema/capability-v1.schema.json capabilities/test_catalogue.py
-          git diff --exit-code aee357c06eb739f3900e5ef89e5f1b75184c70e6 HEAD -- deployment/cloudflare/worker.js
+          git diff --exit-code "$BASE"...HEAD -- deployment/cloudflare/ src/shards_mcp/
       - name: Offline Python qualification
         run: |
           set -euo pipefail
-          python3 -c 'import jsonschema' || { echo 'HOLD: jsonschema unavailable'; exit 1; }
+          python3 --version
+          python3 -c 'from importlib.metadata import version; v = version("jsonschema"); print("jsonschema", v); raise SystemExit(not v.startswith("4."))'
           python3 -m unittest discover -s capabilities -p 'test_*.py' -v
