@@ -55,13 +55,23 @@ test('enabled mode rejects a status missing the bridge', () => {
 });
 
 test('both modes always enforce ten public names and hide every private tool from anonymous discovery', () => {
-  assert.equal(PUBLIC_NAMES.length,10);
-  assert.equal(new Set(PUBLIC_NAMES).size,10);
-  for(const name of ['shards_issue_read','shards_pr_read','shards_commit_read'])assert.ok(PUBLIC_NAMES.includes(name));
-  assert.ok(!PUBLIC_NAMES.includes('shards_task_get'));
-  assert.ok(BASE_PRIVATE_NAMES.includes('shards_task_get'));
-  assert.ok(!BASE_PRIVATE_NAMES.includes('shards_pr_read'));
-  assert.ok(!BASE_PRIVATE_NAMES.includes('shards_commit_read'));
+  // Independent literal oracle: replacing a name in the production constants
+  // must fail even when the synthetic status/discovery fixtures use those constants.
+  const publicExpected = [
+    'shards_gateway_status','shards_systems_catalog','shards_dns_lookup',
+    'shards_skill_search','shards_skill_read','shards_repo_document',
+    'shards_open_prs','shards_issue_read','shards_pr_read','shards_commit_read',
+  ].sort();
+  const privateExpected = [
+    'shards_agent_identity','shards_agents_list','shards_message_send',
+    'shards_message_inbox','shards_task_create','shards_task_inbox',
+    'shards_task_get','shards_task_claim','shards_task_complete','shards_audit_tail',
+  ].sort();
+  assert.deepEqual(PUBLIC_NAMES,publicExpected);
+  assert.deepEqual(BASE_PRIVATE_NAMES,privateExpected);
+  assert.equal(BRIDGE_TOOL_NAME,'shards_kernel_issue_label');
+  assert.deepEqual(expectedPrivateNames('disabled'),privateExpected);
+  assert.deepEqual(expectedPrivateNames('enabled'),[...privateExpected,'shards_kernel_issue_label'].sort());
   for (const mode of ['disabled', 'enabled']) {
     const expected = expectedPrivateNames(mode);
     assertExactNames(declared(expected), discovered(PUBLIC_NAMES), mode);

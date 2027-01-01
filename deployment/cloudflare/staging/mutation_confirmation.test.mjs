@@ -400,6 +400,9 @@ test('exact task lookup uses real D1 participant and tenant predicates and disti
   await db.prepare("INSERT INTO agent_tasks(id,tenant_id,creator_id,assignee_id,title,input_json,state,created_at,request_key) VALUES(?,?,?,?,?,?,'queued',?,?)")
     .bind(foreignTask,'foreign-tenant',sender,foreign,'foreign canary','{}',created,'local-task-get-canary').run();
   const before = await counts();
+  const taskRows = async () => (await db.prepare('SELECT * FROM agent_tasks WHERE id IN (?,?) ORDER BY id').bind(id,foreignTask).all()).results;
+  const beforeRows = await taskRows();
+  assert.equal(beforeRows.length,2);
   for (const who of [sender,recipient]) {
     const read = await call(who,'shards_task_get',{task_id:id});
     assert.equal(read.result.isError,false);
@@ -416,5 +419,6 @@ test('exact task lookup uses real D1 participant and tenant predicates and disti
   const denied = await call(observer,'shards_task_get',{task_id:id});
   assert.equal(denied.result.isError,true);
   assert.match(denied.result.content[0].text,/^AUTH_REQUIRED:/);
-  assert.deepEqual(await counts(),before,'Lookup does not mutate business rows or audit');
+  assert.deepEqual(await counts(),before,'Lookup does not create or delete business rows or audit');
+  assert.deepEqual(await taskRows(),beforeRows,'Lookup does not modify any target task field');
 });
