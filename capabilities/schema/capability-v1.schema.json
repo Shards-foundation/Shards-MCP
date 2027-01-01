@@ -1,0 +1,648 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "capability_id",
+    "lane",
+    "transport",
+    "placement",
+    "status",
+    "automatic_installation",
+    "automatic_execution",
+    "kernel_required",
+    "required_scopes",
+    "qualification"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "capability_id": {
+      "enum": [
+        "graphify",
+        "github",
+        "gitdiagram",
+        "gitbook",
+        "cloudflare",
+        "posthog",
+        "sentry",
+        "udbmcp",
+        "mcp-alchemy",
+        "google-mcp-toolbox",
+        "playwright-inspect",
+        "scrapling",
+        "apify",
+        "cortex",
+        "phorvec",
+        "slack-read",
+        "gmail-smtp-send",
+        "slack-send",
+        "anthropic-srt",
+        "container-mcp",
+        "database-write",
+        "playwright-submit",
+        "agent-actions",
+        "epistemic-guard"
+      ]
+    },
+    "lane": {
+      "enum": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ]
+    },
+    "transport": {
+      "enum": [
+        "stdio",
+        "mcp_http",
+        "rest",
+        "local_cli",
+        "unresolved"
+      ]
+    },
+    "placement": {
+      "const": "external_worker"
+    },
+    "status": {
+      "const": "described"
+    },
+    "automatic_installation": {
+      "const": false
+    },
+    "automatic_execution": {
+      "const": false
+    },
+    "kernel_required": {
+      "type": "boolean"
+    },
+    "required_scopes": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 14,
+      "items": {
+        "enum": [
+          "agent:read",
+          "agent:heartbeat",
+          "message:send",
+          "message:read",
+          "task:create",
+          "task:read",
+          "task:claim",
+          "task:update",
+          "task:cancel",
+          "task:verify",
+          "checkpoint:write",
+          "audit:read",
+          "event:read",
+          "event:write"
+        ]
+      }
+    },
+    "qualification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "const": "HOLD"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "graphify"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "mcp_http"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "github"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "rest"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "gitdiagram"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "mcp_http"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "gitbook"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "rest"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "cloudflare"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "rest"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "posthog"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "rest"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "sentry"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "mcp_http"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "udbmcp"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "mcp-alchemy"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "google-mcp-toolbox"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "A"
+          },
+          "transport": {
+            "const": "mcp_http"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "playwright-inspect"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "scrapling"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "apify"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "mcp_http"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "cortex"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "unresolved"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "phorvec"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "slack-read"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "mcp_http"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "gmail-smtp-send"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "unresolved"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "slack-send"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "B"
+          },
+          "transport": {
+            "const": "mcp_http"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "anthropic-srt"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "C"
+          },
+          "transport": {
+            "const": "local_cli"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "container-mcp"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "C"
+          },
+          "transport": {
+            "const": "unresolved"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "database-write"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "C"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "playwright-submit"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "C"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "agent-actions"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "C"
+          },
+          "transport": {
+            "const": "unresolved"
+          },
+          "kernel_required": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capability_id": {
+            "const": "epistemic-guard"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lane": {
+            "const": "D"
+          },
+          "transport": {
+            "const": "stdio"
+          },
+          "kernel_required": {
+            "const": false
+          }
+        }
+      }
+    }
+  ]
+}
