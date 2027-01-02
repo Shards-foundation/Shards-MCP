@@ -51,8 +51,8 @@ test('operator skill registry requires cryptographic Access identity, persists s
      return {meta:{changes:1}};
     }
     if(sql.startsWith('INSERT OR IGNORE INTO operator_skills')){
-     assert.match(sql,/NOT NULL|deleted_at IS NULL/,'Creation must test tombstone atomically');
-     assert.match(sql,/COUNT\(\*\) FROM operator_skills/,'Enforce 100-skill limit in SQL insert');
+     assert.match(sql,/WHERE EXISTS\(SELECT 1 FROM operator_accounts WHERE id=\? AND deleted_at IS NULL\)/,'Insert must require an active (non-deleted) account');
+     assert.match(sql,/\(SELECT COUNT\(\*\) FROM operator_skills WHERE owner_id=\?\)<100/,'Insert must enforce the owner-scoped 100-skill limit');
      const [id,owner_id,name,description,category,source_type,source_url,content,content_sha256,created_at]=args;
      if(!records.accounts.some(a=>a.id===owner_id&&!a.deleted_at)||records.skills.length>=100||records.skills.some(s=>s.owner_id===owner_id&&source_url!==null&&s.source_url===source_url))return {meta:{changes:0}};
      records.skills.push({id,owner_id,name,description,category,source_type,source_url,content,content_sha256,created_at});return {meta:{changes:1}};

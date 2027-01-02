@@ -207,9 +207,9 @@ test("real signed Access profile, key lifecycle, SSH key records and local accou
    assert.equal(records.ssh.length,1,"Cross-owner SSH deletion did not remove stored key");
    res=await worker.fetch(make(url+"/ssh/"+added.id,"DELETE",good,{}),env);assert.equal(res.status,200);
    assert.equal(records.ssh.length,0);
+   const auditCount=records.audits.length;
    res=await worker.fetch(make(url+"/keys/"+issued.id,"DELETE",other,{}),env);
    assert.equal(res.status,200,"Cross-owner key revoke is a privacy-preserving no-op");
-   const auditCount=records.audits.length;
    assert.equal((await res.json()).deleted,false,"Other operator cannot revoke owner key");
    assert.equal(records.audits.length,auditCount,"No-op cross-account revoke cannot emit a successful audit event");
    res=await worker.fetch(make(url+"/keys/"+issued.id,"DELETE",good,{}),env);

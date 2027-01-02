@@ -33,12 +33,12 @@ Every account settings API is protected by the **operator** Cloudflare Access JW
 - **DELETE /manage/api/account/keys/{id}** — revoke one owned key.
 - **POST /manage/api/account/ssh** — `label` and an OpenSSH Ed25519 public key; no private key material accepted.
 - **DELETE /manage/api/account/ssh/{id}** — remove one owned public key.
-- **DELETE /manage/api/account** — confirmation text `DELETE MY SHARDS ACCOUNT`; transactional local deletion and owned-key/agent revocation. Repeating the call on an already-deleted account returns `410` with an idempotent `deleted: true` receipt.
+- **DELETE /manage/api/account** — confirmation text `DELETE MY SHARDS ACCOUNT`; transactional local deletion and owned-key/agent revocation. Repeating the call with the same confirmation on an already-deleted account returns `200` with `{deleted: true, idempotent: true, identity_provider_deleted: false, history_retained: true}`. Any other request against a deleted account returns `410`.
 - **GET /v1/account/whoami** — bearer `smcp_api_` or `smcp_cli_` key, read-only identity response, updates `last_used_at` and writes a `key_used` audit row in one D1 batch; refuses expired/revoked keys and any scope other than `account:read`.
 
 ### Skills
 
-- **GET /manage/api/skills** — the caller's imported skills (max 100) and the `limit`.
+- **GET /manage/api/skills** — every skill the caller has stored (Markdown uploads and GitHub imports alike), newest first, capped at 100, with the `limit`.
 - **POST /manage/api/skills** — Markdown upload; `name`, optional `description`, `content` (20–65,000 code points).
 - **GET /manage/api/skills/{id}** — one owned skill including content, marked `execution: "not_authorised"`.
 - **DELETE /manage/api/skills/{id}** — remove one owned skill.
