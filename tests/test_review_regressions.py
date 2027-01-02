@@ -136,6 +136,18 @@ class ReviewCoreTests(unittest.TestCase):
         with self.assertRaises(GatewayError) as denial:
             self.g.task_verify(creator, task, True, {"summary": "self-confirmation"})
         self.assertEqual(denial.exception.code, "FORBIDDEN")
+        # Seed a matching assignment row for the creator so the in-transaction
+        # creator check, not the assignment guard, is what denies the attempt.
+        with self.g.tx() as db:
+            db.execute("""INSERT INTO verifier_assignments(task_id,verifier,assigned_by,created)
+                          VALUES (?,?,?,?)""",
+                       (task, creator.agent_id, "operator", "2026-01-01T00:00:00Z"))
+        with self.assertRaises(GatewayError) as seeded:
+            self.g.task_verify(creator, task, True, {"summary": "self-confirmation"})
+        self.assertEqual(seeded.exception.code, "FORBIDDEN")
+        self.assertEqual(self.g.task_get(creator, task)["state"], "reported")
+        with self.g.tx() as db:
+            db.execute("DELETE FROM verifier_assignments WHERE task_id=?", (task,))
         independent = self.g.register(self.root, "different-verifier", "test", [],
                                       ["task:verify", "task:read"])
         self.g.controller_set(self.root, creator.agent_id, "other-creator")

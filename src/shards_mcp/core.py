@@ -104,9 +104,14 @@ class Gateway:
                   set_by TEXT NOT NULL, updated TEXT NOT NULL
                 );
                 -- Per-task verifier assignment is not exposed as a remote tool.
+                -- An invalidated row is a permanent tombstone: restoring a
+                -- control domain never clears it, only an explicit operator
+                -- reassignment does.
                 CREATE TABLE IF NOT EXISTS verifier_assignments (
                   task_id TEXT PRIMARY KEY, verifier TEXT NOT NULL,
-                  assigned_by TEXT NOT NULL, created TEXT NOT NULL
+                  assigned_by TEXT NOT NULL, created TEXT NOT NULL,
+                  invalidated INTEGER NOT NULL DEFAULT 0,
+                  invalidated_at TEXT, invalidated_reason TEXT
                 );
                 CREATE TABLE IF NOT EXISTS verifications (
                   task_id TEXT PRIMARY KEY, verifier TEXT NOT NULL,
@@ -154,6 +159,14 @@ class Gateway:
             # Pin existing in-flight leases to a persistent, non-sliding timestamp.
             db.execute("""UPDATE tasks SET lease_started=updated
                           WHERE state='running' AND lease_started IS NULL""")
+            # Databases created by the first verifier-policy build predate the
+            # invalidation tombstone columns; add them without touching rows.
+            assignment_columns = {row["name"] for row in db.execute("PRAGMA table_info(verifier_assignments)")}
+            for column, declaration in (("invalidated", "INTEGER NOT NULL DEFAULT 0"),
+                                        ("invalidated_at", "TEXT"),
+                                        ("invalidated_reason", "TEXT")):
+                if column not in assignment_columns:
+                    db.execute(f"ALTER TABLE verifier_assignments ADD COLUMN {column} {declaration}")
 
     @contextmanager
     def read_tx(self) -> Iterator[sqlite3.Connection]:
@@ -353,15 +366,44 @@ class Gateway:
             self.agent_exists(db, agent_id)
             old = self.control_domain(db, agent_id)
             if old == domain:
+                # A no-op reclassification must not invalidate pending work.
                 return {"agent_id": agent_id, "control_domain": domain, "unchanged": True}
             db.execute("""INSERT INTO agent_control_domains(agent_id,control_domain,set_by,updated)
                           VALUES (?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET
                           control_domain=excluded.control_domain,
                           set_by=excluded.set_by,updated=excluded.updated""",
                        (agent_id, domain, actor.agent_id, now()))
+            # Any material relabelling invalidates pending assignments, even
+            # when the new label is still compatible with the creator/worker.
+            invalidated = self._invalidate_pending_assignments(db, actor.agent_id, agent_id, old, domain)
             self.audit(db, actor.agent_id, "controller.set", agent_id,
-                       {"control_domain": domain, "previous_domain": old})
+                       {"control_domain": domain, "previous_domain": old,
+                        "invalidated_assignments": invalidated})
         return {"agent_id": agent_id, "control_domain": domain, "unchanged": False}
+
+    def _invalidate_pending_assignments(self, db: sqlite3.Connection, actor: str,
+                                        agent_id: str, old: str | None, new: str) -> list[str]:
+        """Permanently invalidate pending assignments touched by a relabelling.
+
+        The tombstone is never cleared by a later `controller_set`, so restoring
+        the previous label cannot resurrect a reviewer. Terminal tasks keep their
+        assignment row and attestation untouched.
+        """
+        rows = db.execute("""SELECT va.task_id, va.verifier
+                               FROM verifier_assignments va JOIN tasks t ON t.id = va.task_id
+                              WHERE va.invalidated = 0
+                                AND t.state IN ('queued','running','blocked','reported')
+                                AND (va.verifier = ? OR t.creator = ? OR t.assignee = ?)
+                              ORDER BY va.task_id""", (agent_id, agent_id, agent_id)).fetchall()
+        for row in rows:
+            db.execute("""UPDATE verifier_assignments
+                             SET invalidated=1, invalidated_at=?, invalidated_reason=?
+                           WHERE task_id=? AND invalidated=0""",
+                       (now(), "control_domain_changed", row["task_id"]))
+            self.audit(db, actor, "verifier.invalidate", row["task_id"],
+                       {"verifier": row["verifier"], "agent": agent_id,
+                        "previous_domain": old, "control_domain": new})
+        return [row["task_id"] for row in rows]
 
     def controllers(self, actor: Principal) -> list[dict[str, Any]]:
         actor.require("*")
@@ -393,39 +435,65 @@ class Gateway:
             if (not verifier_domain or not creator_domain or not worker_domain or
                     verifier_domain in (creator_domain, worker_domain)):
                 raise GatewayError("reviewer independence not established by configured control domains", "FORBIDDEN")
-            old = db.execute("SELECT verifier FROM verifier_assignments WHERE task_id=?", (task_id,)).fetchone()
-            if old:
+            old = db.execute("""SELECT verifier, invalidated FROM verifier_assignments
+                                 WHERE task_id=?""", (task_id,)).fetchone()
+            if old and not old["invalidated"]:
                 if old["verifier"] != verifier:
                     raise GatewayError("task already assigned to another verifier; unassign first", "CONFLICT")
                 return {"task_id": task_id, "verifier": verifier, "unchanged": True}
-            db.execute("""INSERT INTO verifier_assignments(task_id,verifier,assigned_by,created)
-                          VALUES (?,?,?,?)""", (task_id, verifier, actor.agent_id, now()))
-            self.audit(db, actor.agent_id, "verifier.assign", task_id,
-                       {"verifier": verifier, "domain": verifier_domain})
+            if old:
+                # Only this explicit operator call may supersede a tombstone.
+                db.execute("""UPDATE verifier_assignments
+                                 SET verifier=?, assigned_by=?, created=?, invalidated=0,
+                                     invalidated_at=NULL, invalidated_reason=NULL
+                               WHERE task_id=?""", (verifier, actor.agent_id, now(), task_id))
+                action = "verifier.reassign"
+            else:
+                db.execute("""INSERT INTO verifier_assignments(task_id,verifier,assigned_by,created)
+                              VALUES (?,?,?,?)""", (task_id, verifier, actor.agent_id, now()))
+                action = "verifier.assign"
+            self.audit(db, actor.agent_id, action, task_id,
+                       {"verifier": verifier, "domain": verifier_domain,
+                        "previous_verifier": old["verifier"] if old else None})
         return {"task_id": task_id, "verifier": verifier, "unchanged": False}
 
     def verifier_unassign(self, actor: Principal, task_id: str) -> dict[str, Any]:
+        """Clear an assignment, including a tombstone.
+
+        `blocked` is included so an operator can remove a compromised reviewer
+        while the task is quarantined; a blocked task still cannot be newly
+        assigned until it returns to the queue.
+        """
         actor.require("*")
         self.required(task_id, "task_id")
         with self.tx() as db:
             task = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not task:
                 raise GatewayError("task not found", "NOT_FOUND")
-            if task["state"] not in ("queued", "running", "reported"):
+            if task["state"] not in ("queued", "running", "blocked", "reported"):
                 raise GatewayError("completed task reviewer cannot be changed", "CONFLICT")
-            existing = db.execute("SELECT verifier FROM verifier_assignments WHERE task_id=?", (task_id,)).fetchone()
+            existing = db.execute("""SELECT verifier, invalidated FROM verifier_assignments
+                                      WHERE task_id=?""", (task_id,)).fetchone()
             if existing:
                 db.execute("DELETE FROM verifier_assignments WHERE task_id=?", (task_id,))
                 self.audit(db, actor.agent_id, "verifier.unassign", task_id,
-                           {"verifier": existing["verifier"]})
+                           {"verifier": existing["verifier"],
+                            "was_invalidated": bool(existing["invalidated"]),
+                            "task_state": task["state"]})
         return {"task_id": task_id, "changed": bool(existing)}
 
     def verifier_assignments(self, actor: Principal) -> list[dict[str, Any]]:
         actor.require("*")
         with self.read_tx() as db:
-            rows = db.execute("""SELECT task_id,verifier,assigned_by,created
+            rows = db.execute("""SELECT task_id,verifier,assigned_by,created,
+                                        invalidated,invalidated_at,invalidated_reason
                                  FROM verifier_assignments ORDER BY task_id""").fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["invalidated"] = bool(item["invalidated"])
+            result.append(item)
+        return result
 
     def agents(self, actor: Principal) -> list[dict[str, Any]]:
         actor.require("agent:read")
@@ -744,10 +812,20 @@ class Gateway:
                 raise GatewayError("task is not awaiting verification", "CONFLICT")
             if actor.agent_id in (row["assignee"], row["creator"]):
                 raise GatewayError("creator or worker cannot verify their own task", "FORBIDDEN")
-            self.agent_exists(db, actor.agent_id)  # bootstrap operator is not a reviewer
-            assigned = db.execute("SELECT verifier FROM verifier_assignments WHERE task_id=?", (task_id,)).fetchone()
+            # The Principal was resolved before BEGIN IMMEDIATE and may predate a
+            # revocation or scope narrowing, so re-read the live agent row here.
+            reviewer = db.execute("SELECT scopes, revoked FROM agents WHERE id=?",
+                                  (actor.agent_id,)).fetchone()
+            if not reviewer or reviewer["revoked"]:
+                raise GatewayError("unknown or revoked agent", "NOT_FOUND")
+            if "task:verify" not in json.loads(reviewer["scopes"]):
+                raise GatewayError("verifier lacks task:verify scope", "FORBIDDEN")
+            assigned = db.execute("""SELECT verifier, invalidated FROM verifier_assignments
+                                      WHERE task_id=?""", (task_id,)).fetchone()
             if not assigned or assigned["verifier"] != actor.agent_id:
                 raise GatewayError("task has no matching operator-assigned verifier", "FORBIDDEN")
+            if assigned["invalidated"]:
+                raise GatewayError("verifier assignment was invalidated by a control-domain change", "FORBIDDEN")
             verifier_domain = self.control_domain(db, actor.agent_id)
             creator_domain = self.control_domain(db, row["creator"])
             worker_domain = self.control_domain(db, row["assignee"])

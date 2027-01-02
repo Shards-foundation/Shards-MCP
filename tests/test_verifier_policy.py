@@ -109,13 +109,25 @@ class VerifierPolicyTests(unittest.TestCase):
         self.assertEqual(self.g.verification_get(self.actor, tid)['verification']['verifier'], self.reviewer['agent_id'])
         self.assertTrue(self.g.audit_verify(self.root)['valid'])
 
-    def test_controller_reclassification_invalidates_existing_assignment(self):
+    def test_controller_reclassification_permanently_invalidates_assignment(self):
         tid = self.task()
         self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
-        self.g.controller_set(self.root, self.reviewer['agent_id'], 'controller-b')
+        # A still-compatible relabelling must invalidate: independence is
+        # re-established only by an explicit operator reassignment.
+        self.g.controller_set(self.root, self.reviewer['agent_id'], 'controller-d')
         self.assert_denied(lambda: self.verify(self.reviewer_actor, tid))
+        row = self.g.verifier_assignments(self.root)[0]
+        self.assertTrue(row['invalidated'])
+        self.assertEqual(row['invalidated_reason'], 'control_domain_changed')
+        # Restoring the original label must not resurrect the reviewer.
         self.g.controller_set(self.root, self.reviewer['agent_id'], 'controller-c')
+        self.assertTrue(self.g.verifier_assignments(self.root)[0]['invalidated'])
+        self.assert_denied(lambda: self.verify(self.reviewer_actor, tid))
+        self.assertEqual(self.g.task_get(self.actor, tid)['state'], 'reported')
+        # Explicit operator reassignment is the only sanctioned restoration.
+        self.assertFalse(self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])['unchanged'])
         self.assertEqual(self.verify(self.reviewer_actor, tid)['state'], 'succeeded')
+        self.assertTrue(self.g.audit_verify(self.root)['valid'])
 
     def test_reviewer_revocation_blocks_old_identity(self):
         tid = self.task()
@@ -209,6 +221,217 @@ class VerifierPolicyTests(unittest.TestCase):
         with sqlite3.connect(backup) as db:
             db.execute('DROP TABLE verifier_assignments')
         self.assert_denied(lambda: inspect_snapshot(str(backup)), 'CONFLICT')
+
+    def test_stale_principal_scope_is_revalidated_inside_the_transaction(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        stale = self.g.authenticate(self.reviewer['token'])
+        # Narrow the live credential after the Principal was resolved.
+        with self.g.tx() as db:
+            db.execute('UPDATE agents SET scopes=? WHERE id=?',
+                       (json.dumps(['task:read']), self.reviewer['agent_id']))
+        self.assert_denied(lambda: self.verify(stale, tid))
+        self.assertEqual(self.g.task_get(self.actor, tid)['state'], 'reported')
+        with self.g.read_tx() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifications').fetchone()[0], 0)
+
+    def test_creator_and_worker_masking_fails_closed(self):
+        tid = self.task()
+        # A matching assignment row cannot make the creator or worker a reviewer.
+        self.assert_denied(lambda: self.g.verifier_assign(self.root, tid, self.creator['agent_id']))
+        self.assert_denied(lambda: self.g.verifier_assign(self.root, tid, self.worker['agent_id']))
+        # Deleting a creator/worker label must not create a hidden domain.
+        with self.g.tx() as db:
+            db.execute('DELETE FROM agent_control_domains WHERE agent_id=?', (self.worker['agent_id'],))
+        self.assert_denied(lambda: self.g.verifier_assign(self.root, tid, self.reviewer['agent_id']))
+        self.g.controller_set(self.root, self.worker['agent_id'], 'controller-b')
+        # A reviewer sharing the worker's relabelled domain is still refused.
+        self.g.controller_set(self.root, self.reviewer['agent_id'], 'controller-b')
+        self.assert_denied(lambda: self.g.verifier_assign(self.root, tid, self.reviewer['agent_id']))
+        with self.g.read_tx() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifier_assignments').fetchone()[0], 0)
+
+    def test_seeded_assignment_cannot_make_creator_or_worker_a_reviewer(self):
+        # Both agents hold task:verify, so only the creator/worker check can deny.
+        creator = self.g.register(self.root, 'creator-verifier', 'test', [],
+                                  ['task:create', 'task:verify', 'task:read'])
+        creator_actor = self.g.authenticate(creator['token'])
+        self.g.controller_set(self.root, creator['agent_id'], 'controller-a')
+        self.g.delegation_grant(self.root, creator['agent_id'], self.worker['agent_id'])
+        first = self.g.task_create(creator_actor, self.worker['agent_id'],
+                                   {'action': 'health'}, 'dual-creator')['task_id']
+        self.g.task_claim(self.worker_actor, first)
+        self.g.task_complete(self.worker_actor, first, True, {'ok': True})
+
+        worker = self.g.register(self.root, 'worker-verifier', 'test', [],
+                                 ['task:claim', 'task:update', 'task:read', 'task:verify'])
+        worker_actor = self.g.authenticate(worker['token'])
+        self.g.controller_set(self.root, worker['agent_id'], 'controller-b')
+        self.g.delegation_grant(self.root, self.creator['agent_id'], worker['agent_id'])
+        second = self.g.task_create(self.actor, worker['agent_id'],
+                                    {'action': 'health'}, 'dual-worker')['task_id']
+        self.g.task_claim(worker_actor, second)
+        self.g.task_complete(worker_actor, second, True, {'ok': True})
+
+        for tid, who, actor in ((first, creator['agent_id'], creator_actor),
+                                (second, worker['agent_id'], worker_actor)):
+            with self.subTest(role=who):
+                with self.g.tx() as db:
+                    db.execute("""INSERT OR REPLACE INTO verifier_assignments
+                                    (task_id,verifier,assigned_by,created)
+                                  VALUES (?,?,?,?)""",
+                               (tid, who, 'operator', '2026-01-01T00:00:00Z'))
+                self.assert_denied(lambda: self.verify(actor, tid))
+                self.assertEqual(self.g.task_get(actor, tid)['state'], 'reported')
+                with self.g.read_tx() as db:
+                    self.assertEqual(db.execute(
+                        'SELECT COUNT(*) FROM verifications WHERE task_id=?', (tid,)).fetchone()[0], 0)
+
+    def test_compatible_creator_or_worker_relabelling_still_invalidates(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        # controller-z stays distinct from the reviewer, so only the strict
+        # invalidation rule stops this verification.
+        self.g.controller_set(self.root, self.worker['agent_id'], 'controller-z')
+        self.assertTrue(self.g.verifier_assignments(self.root)[0]['invalidated'])
+        self.assert_denied(lambda: self.verify(self.reviewer_actor, tid))
+
+    def test_noop_reclassification_is_idempotent_and_preserves_assignment(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        self.assertTrue(self.g.controller_set(self.root, self.reviewer['agent_id'], 'controller-c')['unchanged'])
+        self.assertFalse(self.g.verifier_assignments(self.root)[0]['invalidated'])
+        self.assertEqual(self.verify(self.reviewer_actor, tid)['state'], 'succeeded')
+
+    def test_terminal_attestation_survives_later_relabelling(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        self.assertEqual(self.verify(self.reviewer_actor, tid)['state'], 'succeeded')
+        self.g.controller_set(self.root, self.reviewer['agent_id'], 'controller-d')
+        self.assertFalse(self.g.verifier_assignments(self.root)[0]['invalidated'])
+        attestation = self.g.verification_get(self.actor, tid)['verification']
+        self.assertEqual(attestation['verifier'], self.reviewer['agent_id'])
+        self.assertTrue(attestation['approved'])
+        self.assertEqual(self.g.task_get(self.actor, tid)['state'], 'succeeded')
+        self.assertTrue(self.g.audit_verify(self.root)['valid'])
+
+    def test_blocked_task_allows_emergency_unassignment_only(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        # Simulate the expired-lease quarantine sweep that parks a task in blocked.
+        with self.g.tx() as db:
+            db.execute("UPDATE tasks SET state='blocked', updated=? WHERE id=?", ('2000-01-01T00:00:00Z', tid))
+        self.assert_denied(lambda: self.g.verifier_assign(self.root, tid, self.alternative['agent_id']), 'CONFLICT')
+        self.assertTrue(self.g.verifier_unassign(self.root, tid)['changed'])
+        self.assertEqual(self.g.verifier_assignments(self.root), [])
+        self.assert_denied(lambda: self.g.verifier_assign(self.root, tid, self.alternative['agent_id']), 'CONFLICT')
+
+    def test_failed_verification_rolls_back_state_and_audit_atomically(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        head = self.g.audit_verify(self.root)
+        with self.g.tx() as db:
+            db.execute("""CREATE TRIGGER inject_audit_failure BEFORE INSERT ON audit
+                          WHEN NEW.action = 'task.verify'
+                          BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END""")
+        with self.assertRaises((GatewayError, sqlite3.Error)):
+            self.verify(self.reviewer_actor, tid)
+        with self.g.read_tx() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifications').fetchone()[0], 0)
+        self.assertEqual(self.g.task_get(self.actor, tid)['state'], 'reported')
+        self.assertEqual(self.g.audit_verify(self.root), head)
+        self.assertFalse(self.g.verifier_assignments(self.root)[0]['invalidated'])
+        with self.g.tx() as db:
+            db.execute('DROP TRIGGER inject_audit_failure')
+        self.assertEqual(self.verify(self.reviewer_actor, tid)['state'], 'succeeded')
+
+    def test_concurrent_assignment_and_verification_are_serialised(self):
+        tid = self.task()
+        def assign():
+            try:
+                return self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])['unchanged']
+            except GatewayError as exc:
+                return exc.code
+        def verify():
+            try:
+                return self.g.task_verify(self.reviewer_actor, tid, True,
+                                          {'evidence': 'concurrent serialisation probe'})['state']
+            except GatewayError as exc:
+                return exc.code
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda job: job(), (assign, verify, assign, verify)))
+        self.assertIn('succeeded', results)
+        self.assertEqual(results.count('succeeded'), 1)
+        with self.g.read_tx() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifications').fetchone()[0], 1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifier_assignments').fetchone()[0], 1)
+        self.assertTrue(self.g.audit_verify(self.root)['valid'])
+
+    def test_migration_adds_tombstone_columns_without_touching_rows(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        with self.g.tx() as db:
+            db.execute('DROP TABLE verifier_assignments')
+            db.execute("""CREATE TABLE verifier_assignments (
+                            task_id TEXT PRIMARY KEY, verifier TEXT NOT NULL,
+                            assigned_by TEXT NOT NULL, created TEXT NOT NULL)""")
+            db.execute("""INSERT INTO verifier_assignments(task_id,verifier,assigned_by,created)
+                          VALUES (?,?,?,?)""", (tid, self.reviewer['agent_id'], 'operator', '2026-01-01T00:00:00Z'))
+        reopened = Gateway(self.dbpath, self.secret)
+        with reopened.read_tx() as db:
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(verifier_assignments)')}
+            self.assertTrue({'invalidated', 'invalidated_at', 'invalidated_reason'} <= columns)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifier_assignments').fetchone()[0], 1)
+        self.assertFalse(reopened.verifier_assignments(self.root)[0]['invalidated'])
+        self.assertEqual(reopened.task_verify(self.reviewer_actor, tid, True,
+                                              {'proof': 'migrated assignment remains usable'})['state'], 'succeeded')
+
+    def test_pre_policy_snapshot_is_classified_and_rejected(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        directory = Path(self.temp.name) / 'backups'
+        directory.mkdir(mode=0o700)
+        backup = directory / 'legacy.sqlite'
+        create_snapshot(self.g, self.root, str(backup))
+        with sqlite3.connect(backup) as db:
+            db.execute('DROP TABLE verifier_assignments')
+            db.execute('DROP TABLE agent_control_domains')
+        with self.assertRaises(GatewayError) as caught:
+            inspect_snapshot(str(backup))
+        self.assertEqual(caught.exception.code, 'CONFLICT')
+        self.assertIn('predates verifier-policy tables', str(caught.exception))
+
+    def test_snapshot_roundtrip_preserves_invalidated_tombstone(self):
+        tid = self.task()
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        self.g.controller_set(self.root, self.reviewer['agent_id'], 'controller-d')
+        directory = Path(self.temp.name) / 'backups'
+        directory.mkdir(mode=0o700)
+        backup = directory / 'tombstone.sqlite'
+        result = create_snapshot(self.g, self.root, str(backup))
+        self.assertEqual(result['schema_version'], 2)
+        self.assertEqual(result['records']['verifier_assignments'], 1)
+        with sqlite3.connect(backup) as db:
+            self.assertEqual(db.execute(
+                'SELECT invalidated, invalidated_reason FROM verifier_assignments').fetchone(),
+                (1, 'control_domain_changed'))
+
+    def test_remote_dispatch_cannot_reach_local_policy_administration(self):
+        tid = self.task()
+        names = [tool['name'] for tool in TOOL_LIST]
+        for name in ('controller_set', 'controller_list', 'verifier_assign',
+                     'verifier_unassign', 'verifier_list', 'verifier_assignments'):
+            self.assertNotIn(name, names)
+        from shards_mcp.server import dispatch
+        for name in ('controller_set', 'verifier_assign', 'verifier_unassign'):
+            with self.subTest(tool=name):
+                with self.assertRaises(GatewayError) as caught:
+                    dispatch(self.g, self.root, name, {'task_id': tid,
+                                                       'agent_id': self.reviewer['agent_id'],
+                                                       'verifier': self.reviewer['agent_id'],
+                                                       'domain': 'controller-z'})
+                self.assertEqual(caught.exception.code, 'NOT_FOUND')
+        self.assertEqual(self.g.verifier_assignments(self.root), [])
 
     def test_local_cli_commands_and_no_remotely_available_policy_tools(self):
         exposed = {tool['name'] for tool in TOOL_LIST}

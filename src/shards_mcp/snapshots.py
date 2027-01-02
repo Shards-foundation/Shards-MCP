@@ -28,6 +28,13 @@ def _digest(path: Path) -> str:
     return hasher.hexdigest()
 
 
+# Bumped when a recovery point gains tables a restore must not silently lose.
+SCHEMA_VERSION = 2
+BASE_TABLES = ("agents", "messages", "tasks", "checkpoints", "events",
+               "schedules", "verifications", "delegation_grants")
+POLICY_TABLES = ("agent_control_domains", "verifier_assignments")
+
+
 def inspect_snapshot(path: str) -> dict[str, Any]:
     """Verify consistency, referential integrity and the internal audit chain.
 
@@ -58,12 +65,25 @@ def inspect_snapshot(path: str) -> dict[str, Any]:
                     raise GatewayError("snapshot audit hash chain mismatch", "CONFLICT")
                 previous = expected
                 count += 1
-            # A valid current-format recovery point must retain operator grants.
-            # Old snapshots without this table require legacy-version handling;
-            # accepting them as current would silently drop delegation policy.
-            required = ("agents", "messages", "tasks", "checkpoints", "events",
-                        "schedules", "verifications", "delegation_grants",
-                        "agent_control_domains", "verifier_assignments")
+            # A valid current-format recovery point must retain operator grants
+            # and verifier policy. A pre-policy snapshot is classified and
+            # rejected rather than silently accepted as current, because
+            # restoring it would drop reviewer separation.
+            present = {row["name"] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            missing_base = [table for table in BASE_TABLES if table not in present]
+            if missing_base:
+                raise GatewayError(
+                    "snapshot is not a recognised gateway database; missing "
+                    + ", ".join(missing_base), "CONFLICT")
+            missing_policy = [table for table in POLICY_TABLES if table not in present]
+            if missing_policy:
+                raise GatewayError(
+                    "snapshot predates verifier-policy tables (missing "
+                    + ", ".join(missing_policy)
+                    + "); restore it into a current gateway to migrate, then re-snapshot",
+                    "CONFLICT")
+            required = BASE_TABLES + POLICY_TABLES
             totals = {table: int(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0])
                       for table in required}
     except (sqlite3.Error, ValueError, TypeError, json.JSONDecodeError) as exc:
@@ -71,6 +91,7 @@ def inspect_snapshot(path: str) -> dict[str, Any]:
     return {
         "valid": True, "sha256": _digest(target), "bytes": target.stat().st_size,
         "audit_entries": count, "audit_head": previous, "records": totals,
+        "schema_version": SCHEMA_VERSION,
     }
 
 
@@ -104,7 +125,8 @@ def create_snapshot(gateway: Gateway, principal: Principal, output: str) -> dict
         with gateway.tx() as db:
             gateway.audit(db, principal.agent_id, "snapshot.created",
                           result["sha256"], {"size_bytes": result["bytes"],
-                                             "audit_head": result["audit_head"]})
+                                             "audit_head": result["audit_head"],
+                                             "schema_version": result["schema_version"]})
         return {**result, "output": str(path)}
     except BaseException:
         # An incomplete snapshot must never masquerade as a valid recovery point.

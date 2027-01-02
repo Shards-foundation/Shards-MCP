@@ -56,7 +56,7 @@ shards-mcp-admin controller-set --agent-id "$SHARDS_VERIFIER_AGENT_ID" --domain 
 shards-mcp-admin verifier-assign --task-id "$SHARDS_TASK_ID" --verifier "$SHARDS_VERIFIER_AGENT_ID"
 ```
 
-7. Arrange a separately authorised result/evidence handoff to that operator-assigned reviewer, for example a scoped `message_send` to a verifier identity with `message:read`, or a trusted out-of-band review channel. The reference worker does **not** automatically deliver that handoff. The reviewer must establish expected versus actual behaviour independently, not simply trust the worker's claim, then call `task_verify` with the exact task ID, approval decision and meaningful evidence. Until then the task remains `reported`. Control-domain labels are operator assertions, not proof of independent humans; see [the verifier policy](verifier-control-domains.md).
+7. Arrange a separately authorised result/evidence handoff to that operator-assigned reviewer. The reference worker does **not** automatically deliver that handoff, and no scope granted in step 1 authorises messaging: a `message_send` handoff additionally needs a sender holding `message:send` and the reviewer holding `message:read`, which the operator must grant explicitly. If those scopes are not granted, use a trusted out-of-band review channel instead. The reviewer must establish expected versus actual behaviour independently, not simply trust the worker's claim, then call `task_verify` with the exact task ID, approval decision and meaningful evidence. Until then the task remains `reported`. Control-domain labels are operator assertions, not proof of independent humans; see [the verifier policy](verifier-control-domains.md).
 
 ## Recipe C — diagnose without mutation
 
