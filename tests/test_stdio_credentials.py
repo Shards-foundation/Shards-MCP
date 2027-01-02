@@ -154,6 +154,53 @@ class CredentialCanaries(unittest.TestCase):
         self.assertTrue(self.load(path=self.path) == plain, "private file rejected")
         self.assertTrue(self.load(direct=plain) == plain, "Python token rejected")
 
+    def test_file_accepts_exactly_one_line_terminator(self):
+        from shards_mcp.doctor import read_agent_token
+        for ending in (b"", b"\n", b"\r\n"):
+            with self.subTest(ending=ending):
+                self.path.write_bytes(self.token.encode("ascii") + ending)
+                self.assertTrue(self.load(path=self.path) == self.token)
+                with patch.dict(os.environ, {"SHARDS_AGENT_TOKEN": "",
+                                             "SHARDS_AGENT_TOKEN_FILE": ""}):
+                    self.assertTrue(read_agent_token(str(self.path)) == self.token)
+        for ending in (b"\r", b"\n\n", b"\r\n\r\n", b" \r\n"):
+            self.path.write_bytes(self.token.encode("ascii") + ending)
+            self.reject(path=self.path)
+        for ending in ("\n", "\r\n"):
+            self.reject(direct=self.token + ending)
+
+    def test_credential_guard_precedes_early_error_paths(self):
+        for params in ({"padding": "x" * 262144}, {"bad": float("nan")}):
+            with self.subTest(case="oversize" if "padding" in params else "nonfinite"):
+                payload = {"jsonrpc": "2.0", "method": "tools/list",
+                           "id": self.token, "params": params}
+                with patch.object(self.client.opener, "open") as opened:
+                    output = request_line(self.client, json.dumps(payload))
+                opened.assert_not_called()
+                assert_no_credential_leak(self, self.token, output)
+                response = json.loads(output)
+                self.assertIsNone(response["id"])
+                self.assertEqual(response["error"]["code"], -32600)
+                payload["id"] = 7
+                with patch.object(self.client.opener, "open") as opened:
+                    response = json.loads(request_line(self.client, json.dumps(payload)))
+                opened.assert_not_called()
+                self.assertEqual(response["id"], 7)
+                self.assertEqual(response["error"]["code"], -32600)
+                self.assertEqual(response["error"]["message"],
+                                 "Request too large" if "padding" in params else "Invalid JSON request")
+
+    def test_credential_guard_preserves_safe_id_and_suppresses_notification(self):
+        payload = {"jsonrpc": "2.0", "method": "tools/list",
+                   "id": 7, "params": {"value": self.token}}
+        with patch.object(self.client.opener, "open") as opened:
+            output = request_line(self.client, json.dumps(payload))
+            assert_no_credential_leak(self, self.token, output)
+            self.assertEqual(json.loads(output)["id"], 7)
+            del payload["id"]
+            self.assertIsNone(request_line(self.client, json.dumps(payload)))
+        opened.assert_not_called()
+
     def test_stdio_error_export_boundary(self):
         # No PostHog/Sentry exporter is installed in the stdlib bridge.
         # Model a downstream collector of its actual protocol and log outputs.

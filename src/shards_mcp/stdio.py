@@ -44,6 +44,21 @@ def request_line(client: AgentClient, line: str) -> str | None:
     except (ValueError, json.JSONDecodeError, RecursionError):
         return canonical({"jsonrpc": "2.0", "id": None,
                           "error": {"code": -32700, "message": "Parse error"}})
+    if contains_credential(payload, client.token):
+        if "id" not in payload:
+            return None
+        request_id = payload["id"]
+        if contains_credential(request_id, client.token):
+            request_id = None
+        # Reflect only a valid, serializable JSON-RPC ID.
+        if request_id is not None and not isinstance(request_id, (str, int, float)):
+            request_id = None
+        try:
+            canonical(request_id).encode("utf-8")
+        except (ValueError, TypeError):
+            request_id = None
+        return canonical({"jsonrpc": "2.0", "id": request_id,
+                          "error": {"code": -32600, "message": "Invalid JSON request"}})
     try:
         raw = canonical(payload).encode("utf-8")
     except (ValueError, RecursionError, TypeError):
@@ -52,9 +67,6 @@ def request_line(client: AgentClient, line: str) -> str | None:
     if len(raw) > 262144:
         return canonical({"jsonrpc": "2.0", "id": payload.get("id"),
                           "error": {"code": -32600, "message": "Request too large"}})
-    if contains_credential(payload, client.token):
-        return canonical({"jsonrpc": "2.0", "id": None,
-                          "error": {"code": -32600, "message": "Invalid JSON request"}})
     req = Request(client.url + "/mcp", raw, headers={
         "Authorization": "Bearer " + client.token,
         "Content-Type": "application/json",

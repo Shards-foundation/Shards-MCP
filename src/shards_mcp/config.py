@@ -61,7 +61,9 @@ def agent_token_from_environment(filename: str | None = None) -> str:
                 fd = -1
                 token = stream.read(4097)
                 # Token files written by the admin CLI may end in one newline.
-                if token.endswith("\n"):
+                if token.endswith("\r\n"):
+                    token = token[:-2]
+                elif token.endswith("\n"):
                     token = token[:-1]
         finally:
             if fd != -1:
