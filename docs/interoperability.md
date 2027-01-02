@@ -143,11 +143,34 @@ paths on the machine running the IDE.
 }
 ```
 
-Use a regular file with owner-only permissions on POSIX (for example, mode
-`0600`). The bridge reads the credential at startup. Restart it after replacing
-the file. A client secret store can still supply `SHARDS_AGENT_TOKEN`
-directly. Configure exactly one source and keep the host bootstrap credential
-out of the client environment.
+Place the scoped file on the machine that runs the client, not on the gateway
+host, and keep it outside the project workspace so it is never committed or
+copied into a container image. The bridge reads the credential at startup;
+restart it after replacing the file.
+
+Credential-file support is deliberately narrow:
+
+| Requirement | Enforced by |
+| --- | --- |
+| POSIX runtime with `O_NOFOLLOW` | The loader fails closed on any other platform, including Windows |
+| Regular file, not a symlink or FIFO | Refused atomically at open time, not by a prior path check |
+| Owner-only permissions (no group/world bits) | Refused when `st_mode & 0o077` is set |
+| Owned by the current user | Refused when `st_uid` differs from the effective user |
+| At most 4096 bytes, printable ASCII, one optional LF or CRLF | Refused otherwise |
+| Exactly one credential source | Explicit selector plus `SHARDS_AGENT_TOKEN` or `SHARDS_AGENT_TOKEN_FILE` is refused |
+| Not the bootstrap credential | The file must not resolve to `SHARDS_ADMIN_TOKEN_FILE` and must not equal a configured administrator secret |
+
+The bootstrap-credential check is a client-side safeguard: it recognises only
+administrator secrets configured in that process's environment. It cannot
+identify an arbitrary bootstrap secret it was never shown, so the gateway
+continues to enforce authority server-side and the operator must still issue a
+distinct, narrowly scoped credential per client.
+
+Windows ACLs are not inspected, so file credentials are unsupported there: a
+client must use its own secret store with `SHARDS_AGENT_TOKEN`, or run the
+bridge on a POSIX host. The path itself is not a confidentiality control;
+treat the configured path as metadata that may appear in client configuration
+and process listings.
 
 After connecting, run `tools/list` and call `agent_identity`. Check the returned
 agent ID and scopes against the registration receipt. Individual clients may

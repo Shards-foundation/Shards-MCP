@@ -37,7 +37,7 @@ class StdioCredentialTests(unittest.TestCase):
 from unittest.mock import patch, MagicMock
 from urllib.error import HTTPError, URLError
 import json
-from shards_mcp.config import agent_token_from_environment
+from shards_mcp.config import AgentTokenError, agent_token_from_environment
 from shards_mcp.stdio import request_line
 from shards_mcp.worker import AgentClient
 
@@ -97,11 +97,16 @@ class CredentialCanaries(unittest.TestCase):
     def test_cred_06_conflict(self):
         self.reject(self.token, self.path)
 
-    def error_echo(self, error):
-        with patch.object(self.client.opener, "open", side_effect=error):
+    def error_echo(self, error, code=None):
+        with patch.object(self.client.opener, "open", side_effect=error) as opened:
             output = request_line(self.client, self.line)
+        opened.assert_called_once()
         assert_no_credential_leak(self, self.token, output)
-        self.assertIn("error", json.loads(output))
+        payload = json.loads(output)
+        self.assertIn("error", payload)
+        self.assertEqual(payload["id"], 1)
+        if code is not None:
+            self.assertEqual(payload["error"]["code"], code)
 
     def test_cred_07_http_401(self):
         self.error_echo(HTTPError(self.client.url, 401, self.token, {}, None))
@@ -145,6 +150,7 @@ class CredentialCanaries(unittest.TestCase):
             with patch.object(self.client.opener, "open") as opened:
                 opened.return_value.__enter__.return_value = response
                 output = request_line(self.client, self.line)
+            opened.assert_called_once()
             assert_no_credential_leak(self, self.token, output)
             self.assertIn("error", json.loads(output))
 
@@ -227,10 +233,316 @@ class CredentialCanaries(unittest.TestCase):
         self.assertEqual(payload["error"]["code"], -32603)
         fields = {"protocol": payload, "stdout": stdout.getvalue(),
                   "stderr": stderr.getvalue(), "logs": records}
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(records, [])
+        assert_no_credential_leak(self, self.token, fields)
+        # A collector that exports exactly these fields must receive no credential.
         posthog, sentry = Mock(), Mock()
         posthog.capture("stdio_error", properties=fields)
         sentry.capture_event(fields)
-        self.assertEqual(posthog.capture.call_count, 1)
-        self.assertEqual(sentry.capture_event.call_count, 1)
-        assert_no_credential_leak(self, self.token, fields,
-                                  posthog.mock_calls, sentry.mock_calls)
+        assert_no_credential_leak(self, self.token, posthog.mock_calls, sentry.mock_calls)
+
+
+class StrictResponseBoundary(unittest.TestCase):
+    """AC01: gateway responses are untrusted and are never forwarded raw."""
+
+    def setUp(self):
+        self.token = "smcp_" + secrets.token_urlsafe(32)
+        self.client = AgentClient("http://127.0.0.1:1", self.token)
+        self.line = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+    def respond(self, body, status=200):
+        response = MagicMock()
+        response.status = status
+        response.read.return_value = body.encode() if isinstance(body, str) else body
+        with patch.object(self.client.opener, "open") as opened:
+            opened.return_value.__enter__.return_value = response
+            output = request_line(self.client, self.line)
+        opened.assert_called_once()
+        assert_no_credential_leak(self, self.token, output)
+        return output
+
+    def assert_rejected(self, body, status=200):
+        output = self.respond(body, status)
+        payload = json.loads(output)
+        self.assertIn("error", payload)
+        self.assertEqual(payload["id"], 1)
+        self.assertEqual(payload["error"]["code"], -32603)
+
+    def test_sec_01_duplicate_property_cannot_hide_credential(self):
+        for body in (
+            '{"jsonrpc":"2.0","id":1,"result":{"a":"%s","a":"ok"}}',
+            '{"jsonrpc":"2.0","id":1,"result":{"a":"ok","a":"%s"}}',
+            '{"jsonrpc":"2.0","id":1,"result":{"%s":1,"a":2}}',
+        ):
+            with self.subTest(body=body):
+                self.assert_rejected(body % self.token)
+
+    def test_sec_02_escaped_and_nested_credentials_rejected(self):
+        escaped = "\\u0073" + self.token[1:]
+        for body in (
+            '{"jsonrpc":"2.0","id":1,"result":"%s"}' % escaped,
+            '{"jsonrpc":"2.0","id":1,"result":{"deep":[{"key":"%s"}]}}' % self.token,
+            '{"jsonrpc":"2.0","id":1,"result":{"%s":"name"}}' % self.token,
+            json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"v": self.token}}),
+        ):
+            with self.subTest(body=body):
+                self.assert_rejected(body)
+
+    def test_sec_03_malformed_and_nonfinite_responses_rejected(self):
+        for body in (
+            '{"jsonrpc":"2.0","id":1,"result":{"v":NaN}}',
+            '{"jsonrpc":"2.0","id":1,"result":{"v":Infinity}}',
+            '{"jsonrpc":"2.0","id":1,"result":',
+            '[{"jsonrpc":"2.0","id":1,"result":{}}]',
+            '"jsonrpc"',
+            b'\xff\xfe',
+            '{"id":1,"result":{}}',
+            # Ambiguity alone is rejected: no credential is involved here.
+            '{"jsonrpc":"2.0","id":1,"result":{"a":1,"a":2}}',
+            '{"jsonrpc":"2.0","id":1,"jsonrpc":"2.0","result":{}}',
+        ):
+            with self.subTest(body=body):
+                self.assert_rejected(body)
+
+    def test_sec_04_clean_response_is_reserialised_not_forwarded(self):
+        body = ('{"id":1,"jsonrpc":"2.0","result":{"b":2,"a":1},"extra":"x"}')
+        output = self.respond(body)
+        self.assertEqual(json.loads(output), {"id": 1, "jsonrpc": "2.0",
+                                              "result": {"a": 1, "b": 2}, "extra": "x"})
+        self.assertNotEqual(output, body, "raw gateway bytes must not be forwarded")
+
+    def test_sec_05_notification_and_status_semantics(self):
+        self.assertIsNone(self.respond('{"jsonrpc":"2.0","id":1,"result":{}}', 202))
+        self.assert_rejected('{"jsonrpc":"2.0","id":1,"result":{}}', 204)
+        notification = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        response = MagicMock()
+        response.status = 200
+        response.read.return_value = b"not json"
+        with patch.object(self.client.opener, "open") as opened:
+            opened.return_value.__enter__.return_value = response
+            self.assertIsNone(request_line(self.client, notification))
+
+
+class TransportContainment(unittest.TestCase):
+    """AC03: transport faults must not end the bridge or leak credentials."""
+
+    def setUp(self):
+        self.token = "smcp_" + secrets.token_urlsafe(32)
+        self.client = AgentClient("http://127.0.0.1:1", self.token)
+        self.line = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+    def test_sec_06_http_exception_contained(self):
+        from http.client import (BadStatusLine, IncompleteRead, LineTooLong,
+                                 RemoteDisconnected)
+        for error in (BadStatusLine(self.token), RemoteDisconnected(self.token),
+                      LineTooLong(self.token), IncompleteRead(b"x"),
+                      ValueError(self.token), AttributeError(self.token),
+                      TypeError(self.token), KeyError(self.token)):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(self.client.opener, "open", side_effect=error) as opened:
+                    output = request_line(self.client, self.line)
+                opened.assert_called_once()
+                assert_no_credential_leak(self, self.token, output)
+                payload = json.loads(output)
+                self.assertEqual(payload["error"]["code"], -32603)
+                self.assertEqual(payload["id"], 1)
+
+    def test_sec_07_malformed_response_object_contained(self):
+        for response in (MagicMock(spec=["read"]),
+                         MagicMock(spec=["status"]),
+                         MagicMock(spec=["status", "read"])):
+            with self.subTest(attrs=str(sorted(response.__dict__.get("_mock_children", {})))):
+                with patch.object(self.client.opener, "open") as opened:
+                    opened.return_value.__enter__.return_value = response
+                    output = request_line(self.client, self.line)
+                assert_no_credential_leak(self, self.token, output)
+                self.assertEqual(json.loads(output)["error"]["code"], -32603)
+
+    def test_sec_08_notification_fault_is_silent_and_containment_never_raises(self):
+        from shards_mcp.stdio import _containment_response
+        notification = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        with patch.object(self.client.opener, "open",
+                          side_effect=RuntimeError(self.token)):
+            self.assertIsNone(request_line(self.client, notification))
+        self.assertIsNone(_containment_response(notification, self.token))
+        self.assertIsNone(_containment_response("not json", self.token))
+        self.assertIsNone(_containment_response("[]", self.token))
+        contained = _containment_response(
+            '{"jsonrpc":"2.0","id":"%s","method":"x"}' % self.token, self.token)
+        self.assertIsNone(json.loads(contained)["id"])
+        assert_no_credential_leak(self, self.token, contained)
+
+    def test_sec_09_bridge_survives_transport_fault_in_main_loop(self):
+        import io
+        from shards_mcp import stdio
+        requests = "".join(
+            '{"jsonrpc":"2.0","id":%d,"method":"tools/list"}\n' % index
+            for index in range(1, 4))
+        stdout = io.StringIO()
+        with patch.object(stdio.sys, "stdin", io.StringIO(requests)), \
+                patch.object(stdio.sys, "stdout", stdout), \
+                patch.object(stdio, "agent_token_from_environment",
+                             return_value=self.token), \
+                patch.object(AgentClient, "opener", create=True), \
+                patch("urllib.request.OpenerDirector.open",
+                      side_effect=__import__("http.client", fromlist=["BadStatusLine"])
+                      .BadStatusLine(self.token)):
+            stdio.main()
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual([line["id"] for line in lines], [1, 2, 3])
+        assert_no_credential_leak(self, self.token, stdout.getvalue())
+        for line in lines:
+            self.assertEqual(line["error"]["code"], -32603)
+
+
+class BootstrapSeparation(unittest.TestCase):
+    """AC02: a client must never present the gateway bootstrap credential."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        self.admin = "adm_" + secrets.token_urlsafe(40)
+        self.admin_file = self.directory / "admin.token"
+        self.admin_file.touch(mode=0o600)
+        self.admin_file.write_text(self.admin + "\n")
+        self.agent_file = self.directory / "agent.token"
+        self.agent_file.touch(mode=0o600)
+        self.agent_file.write_text("smcp_" + secrets.token_urlsafe(40) + "\n")
+
+    def env(self, **values):
+        base = {"SHARDS_ADMIN_TOKEN": "", "SHARDS_ADMIN_TOKEN_FILE": "",
+                "SHARDS_AGENT_TOKEN": "", "SHARDS_AGENT_TOKEN_FILE": ""}
+        base.update(values)
+        return patch.dict(os.environ, base)
+
+    def test_sec_10_admin_file_cannot_be_the_agent_file(self):
+        with self.env(SHARDS_ADMIN_TOKEN_FILE=str(self.admin_file),
+                      SHARDS_AGENT_TOKEN_FILE=str(self.admin_file)):
+            with self.assertRaises(AgentTokenError) as caught:
+                agent_token_from_environment()
+        assert_no_credential_leak(self, self.admin, caught.exception)
+        # A hard link or relative path resolves to the same credential file.
+        link = self.directory / "agent-link"
+        link.symlink_to(self.admin_file)
+        with self.env(SHARDS_ADMIN_TOKEN_FILE=str(self.admin_file),
+                      SHARDS_AGENT_TOKEN_FILE=str(link)):
+            with self.assertRaises(AgentTokenError):
+                agent_token_from_environment()
+
+    def test_sec_11_agent_token_must_not_equal_a_bootstrap_secret(self):
+        self.agent_file.write_text(self.admin + "\n")
+        with self.env(SHARDS_ADMIN_TOKEN_FILE=str(self.admin_file),
+                      SHARDS_AGENT_TOKEN_FILE=str(self.agent_file)):
+            with self.assertRaises(AgentTokenError) as caught:
+                agent_token_from_environment()
+        assert_no_credential_leak(self, self.admin, caught.exception)
+        with self.env(SHARDS_ADMIN_TOKEN=self.admin):
+            with self.assertRaises(AgentTokenError):
+                agent_token_from_environment()
+            with self.assertRaises(ValueError):
+                AgentClient("http://127.0.0.1:1", self.admin)
+        with self.env(SHARDS_ADMIN_TOKEN_FILE=str(self.admin_file)):
+            with self.assertRaises(ValueError):
+                AgentClient("http://127.0.0.1:1", self.admin)
+
+    def test_sec_12_scoped_token_still_accepted(self):
+        with self.env(SHARDS_ADMIN_TOKEN_FILE=str(self.admin_file),
+                      SHARDS_AGENT_TOKEN_FILE=str(self.agent_file)):
+            token = agent_token_from_environment()
+        self.assertTrue(token.startswith("smcp_"))
+        AgentClient("http://127.0.0.1:1", token)
+
+
+class CredentialFileBoundary(unittest.TestCase):
+    """AC04: unsupported credential-file platforms fail closed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "token"
+        self.path.touch(mode=0o600)
+        self.path.write_text("smcp_" + secrets.token_urlsafe(40) + "\n")
+
+    def env(self):
+        return patch.dict(os.environ, {"SHARDS_ADMIN_TOKEN": "",
+                                       "SHARDS_ADMIN_TOKEN_FILE": "",
+                                       "SHARDS_AGENT_TOKEN": "",
+                                       "SHARDS_AGENT_TOKEN_FILE": ""})
+
+    def test_sec_13_platforms_without_atomic_nofollow_fail_closed(self):
+        import shards_mcp.config as config
+        for attr, value in (("_NO_FOLLOW", 0), ("_CREDENTIAL_FILE_PLATFORMS", frozenset())):
+            with self.subTest(attribute=attr):
+                with self.env(), patch.object(config, attr, value):
+                    with self.assertRaises(AgentTokenError):
+                        agent_token_from_environment(str(self.path))
+                    with patch.dict(os.environ, {"SHARDS_ADMIN_TOKEN_FILE": str(self.path)}):
+                        with self.assertRaises(ValueError):
+                            config.admin_token_from_environment()
+
+    def test_sec_14_foreign_owned_credential_file_rejected(self):
+        import shards_mcp.config as config
+        with self.env(), patch.object(config.os, "geteuid",
+                                      return_value=os.geteuid() + 1):
+            with self.assertRaises(AgentTokenError) as caught:
+                agent_token_from_environment(str(self.path))
+        self.assertIn("owned by the current user", str(caught.exception))
+
+
+class SourceAmbiguity(unittest.TestCase):
+    """AC05: explicit and inherited selectors must not be silently merged."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        self.first = self.directory / "first.token"
+        self.first.touch(mode=0o600)
+        self.first.write_text("smcp_" + secrets.token_urlsafe(40) + "\n")
+        self.second = self.directory / "second.token"
+        self.second.touch(mode=0o600)
+        self.second.write_text("smcp_" + secrets.token_urlsafe(40) + "\n")
+
+    def test_sec_15_two_file_selectors_rejected(self):
+        with patch.dict(os.environ, {"SHARDS_ADMIN_TOKEN": "",
+                                     "SHARDS_ADMIN_TOKEN_FILE": "",
+                                     "SHARDS_AGENT_TOKEN": "",
+                                     "SHARDS_AGENT_TOKEN_FILE": str(self.first)}):
+            with self.assertRaises(AgentTokenError) as caught:
+                agent_token_from_environment(str(self.second))
+        self.assertIn("only one agent-token source", str(caught.exception))
+        with patch.dict(os.environ, {"SHARDS_AGENT_TOKEN_FILE": ""}):
+            self.assertTrue(agent_token_from_environment(str(self.second)).startswith("smcp_"))
+
+    def test_sec_16_invalid_identifiers_never_echo(self):
+        token = "smcp_" + secrets.token_urlsafe(32)
+        client = AgentClient("http://127.0.0.1:1", token)
+        for request_id, expected in ((True, None), (False, None), (None, None),
+                                     ([], None), ({"a": 1}, None), (7, 7), ("r-1", "r-1")):
+            with self.subTest(identifier=request_id):
+                line = json.dumps({"jsonrpc": "2.0", "id": request_id,
+                                   "method": "tools/list",
+                                   "params": {"v": token}})
+                with patch.object(client.opener, "open") as opened:
+                    output = request_line(client, line)
+                opened.assert_not_called()
+                payload = json.loads(output)
+                self.assertEqual(payload["error"]["code"], -32600)
+                self.assertEqual(payload["id"], expected)
+                assert_no_credential_leak(self, token, output)
+
+    def test_sec_17_oversized_request_with_credential_id_never_echoes(self):
+        token = "smcp_" + secrets.token_urlsafe(32)
+        client = AgentClient("http://127.0.0.1:1", token)
+        for params in ({"padding": "x" * 262144}, {"v": token}):
+            with self.subTest(case="oversize" if "padding" in params else "credential"):
+                line = json.dumps({"jsonrpc": "2.0", "id": token,
+                                   "method": "tools/list", "params": params})
+                with patch.object(client.opener, "open") as opened:
+                    output = request_line(client, line)
+                opened.assert_not_called()
+                assert_no_credential_leak(self, token, output)
+                self.assertIsNone(json.loads(output)["id"])
