@@ -92,6 +92,27 @@ class Gateway:
                   idem TEXT, created TEXT NOT NULL, updated TEXT NOT NULL,
                   UNIQUE(creator, idem)
                 );
+                CREATE TABLE IF NOT EXISTS delegation_grants (
+                  creator TEXT NOT NULL, assignee TEXT NOT NULL,
+                  granted_by TEXT NOT NULL, created TEXT NOT NULL,
+                  PRIMARY KEY (creator, assignee)
+                );
+                -- Operator-classified trust domains are administrative claims,
+                -- not independently authenticated people or organisations.
+                CREATE TABLE IF NOT EXISTS agent_control_domains (
+                  agent_id TEXT PRIMARY KEY, control_domain TEXT NOT NULL,
+                  set_by TEXT NOT NULL, updated TEXT NOT NULL
+                );
+                -- Per-task verifier assignment is not exposed as a remote tool.
+                -- An invalidated row is a permanent tombstone: restoring a
+                -- control domain never clears it, only an explicit operator
+                -- reassignment does.
+                CREATE TABLE IF NOT EXISTS verifier_assignments (
+                  task_id TEXT PRIMARY KEY, verifier TEXT NOT NULL,
+                  assigned_by TEXT NOT NULL, created TEXT NOT NULL,
+                  invalidated INTEGER NOT NULL DEFAULT 0,
+                  invalidated_at TEXT, invalidated_reason TEXT
+                );
                 CREATE TABLE IF NOT EXISTS verifications (
                   task_id TEXT PRIMARY KEY, verifier TEXT NOT NULL,
                   approved INTEGER NOT NULL, evidence TEXT NOT NULL, created TEXT NOT NULL
@@ -138,6 +159,16 @@ class Gateway:
             # Pin existing in-flight leases to a persistent, non-sliding timestamp.
             db.execute("""UPDATE tasks SET lease_started=updated
                           WHERE state='running' AND lease_started IS NULL""")
+            # Databases created by the first verifier-policy build predate the
+            # invalidation tombstone columns; add them without touching rows.
+            assignment_columns = {row["name"] for row in db.execute("PRAGMA table_info(verifier_assignments)")}
+            if "invalidated" not in assignment_columns:
+                db.execute("ALTER TABLE verifier_assignments "
+                           "ADD COLUMN invalidated INTEGER NOT NULL DEFAULT 0")
+            if "invalidated_at" not in assignment_columns:
+                db.execute("ALTER TABLE verifier_assignments ADD COLUMN invalidated_at TEXT")
+            if "invalidated_reason" not in assignment_columns:
+                db.execute("ALTER TABLE verifier_assignments ADD COLUMN invalidated_reason TEXT")
 
     @contextmanager
     def read_tx(self) -> Iterator[sqlite3.Connection]:
@@ -272,6 +303,200 @@ class Gateway:
             self.audit(db, actor.agent_id, "agent.revoke", agent_id, {})
         return {"revoked": True, "agent_id": agent_id}
 
+    def delegation_grant(self, actor: Principal, creator: str, assignee: str) -> dict[str, Any]:
+        """Locally provision a specific creator->assignee delegation; never a wildcard.
+
+        Operator-only; never exposed by the MCP/REST/A2A tool dispatch surface.
+        The grant and its attribution commit in the same transaction.
+        """
+        actor.require("*")
+        self.required(creator, "creator")
+        self.required(assignee, "assignee")
+        if creator == assignee:
+            raise GatewayError("self-assignment needs no delegation grant")
+        with self.tx() as db:
+            self.agent_exists(db, creator)
+            self.agent_exists(db, assignee)
+            if db.execute("SELECT 1 FROM delegation_grants WHERE creator=? AND assignee=?",
+                          (creator, assignee)).fetchone():
+                return {"creator": creator, "assignee": assignee, "granted": True,
+                        "unchanged": True}
+            db.execute("""INSERT INTO delegation_grants(creator,assignee,granted_by,created)
+                          VALUES (?,?,?,?)""", (creator, assignee, actor.agent_id, now()))
+            self.audit(db, actor.agent_id, "delegation.grant", creator,
+                       {"assignee": assignee})
+        return {"creator": creator, "assignee": assignee, "granted": True, "unchanged": False}
+
+    def delegation_revoke(self, actor: Principal, creator: str, assignee: str) -> dict[str, Any]:
+        """Block new dispatch. Existing durable tasks remain under their original leases."""
+        actor.require("*")
+        self.required(creator, "creator")
+        self.required(assignee, "assignee")
+        with self.tx() as db:
+            changed = db.execute("DELETE FROM delegation_grants WHERE creator=? AND assignee=?",
+                                 (creator, assignee))
+            if changed.rowcount:
+                self.audit(db, actor.agent_id, "delegation.revoke", creator,
+                           {"assignee": assignee})
+        return {"creator": creator, "assignee": assignee, "granted": False,
+                "changed": bool(changed.rowcount)}
+
+    def delegations(self, actor: Principal) -> list[dict[str, Any]]:
+        actor.require("*")
+        with self.read_tx() as db:
+            rows = db.execute("""SELECT creator,assignee,granted_by,created
+                                 FROM delegation_grants ORDER BY creator,assignee""").fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def control_domain(db: sqlite3.Connection, agent_id: str) -> str | None:
+        if agent_id in ("operator", "scheduler"):
+            return "__operator_control__"
+        row = db.execute("SELECT control_domain FROM agent_control_domains WHERE agent_id=?",
+                         (agent_id,)).fetchone()
+        return row["control_domain"] if row else None
+
+    def controller_set(self, actor: Principal, agent_id: str, domain: str) -> dict[str, Any]:
+        """Operator-provided grouping, never a proof of human/controller identity."""
+        actor.require("*")
+        self.required(agent_id, "agent_id")
+        if not isinstance(domain, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", domain):
+            raise GatewayError("control domain must be 3..64 lowercase ASCII characters")
+        if domain in ("operator", "scheduler", "__operator_control__"):
+            raise GatewayError("reserved control domain")
+        with self.tx() as db:
+            self.agent_exists(db, agent_id)
+            old = self.control_domain(db, agent_id)
+            if old == domain:
+                # A no-op reclassification must not invalidate pending work.
+                return {"agent_id": agent_id, "control_domain": domain, "unchanged": True}
+            db.execute("""INSERT INTO agent_control_domains(agent_id,control_domain,set_by,updated)
+                          VALUES (?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET
+                          control_domain=excluded.control_domain,
+                          set_by=excluded.set_by,updated=excluded.updated""",
+                       (agent_id, domain, actor.agent_id, now()))
+            # Any material relabelling invalidates pending assignments, even
+            # when the new label is still compatible with the creator/worker.
+            invalidated = self._invalidate_pending_assignments(db, actor.agent_id, agent_id, old, domain)
+            self.audit(db, actor.agent_id, "controller.set", agent_id,
+                       {"control_domain": domain, "previous_domain": old,
+                        "invalidated_assignments": invalidated})
+        return {"agent_id": agent_id, "control_domain": domain, "unchanged": False}
+
+    def _invalidate_pending_assignments(self, db: sqlite3.Connection, actor: str,
+                                        agent_id: str, old: str | None, new: str) -> list[str]:
+        """Permanently invalidate pending assignments touched by a relabelling.
+
+        The tombstone is never cleared by a later `controller_set`, so restoring
+        the previous label cannot resurrect a reviewer. Terminal tasks keep their
+        assignment row and attestation untouched.
+        """
+        rows = db.execute("""SELECT va.task_id, va.verifier
+                               FROM verifier_assignments va JOIN tasks t ON t.id = va.task_id
+                              WHERE va.invalidated = 0
+                                AND t.state IN ('queued','running','blocked','reported')
+                                AND (va.verifier = ? OR t.creator = ? OR t.assignee = ?)
+                              ORDER BY va.task_id""", (agent_id, agent_id, agent_id)).fetchall()
+        for row in rows:
+            db.execute("""UPDATE verifier_assignments
+                             SET invalidated=1, invalidated_at=?, invalidated_reason=?
+                           WHERE task_id=? AND invalidated=0""",
+                       (now(), "control_domain_changed", row["task_id"]))
+            self.audit(db, actor, "verifier.invalidate", row["task_id"],
+                       {"verifier": row["verifier"], "agent": agent_id,
+                        "previous_domain": old, "control_domain": new})
+        return [row["task_id"] for row in rows]
+
+    def controllers(self, actor: Principal) -> list[dict[str, Any]]:
+        actor.require("*")
+        with self.read_tx() as db:
+            rows = db.execute("""SELECT agent_id,control_domain,set_by,updated
+                                 FROM agent_control_domains ORDER BY agent_id""").fetchall()
+        return [dict(row) for row in rows]
+
+    def verifier_assign(self, actor: Principal, task_id: str, verifier: str) -> dict[str, Any]:
+        """Pin one eligible verifier to a task, subject to operator-classified control groups."""
+        actor.require("*")
+        self.required(task_id, "task_id")
+        self.required(verifier, "verifier")
+        with self.tx() as db:
+            task = db.execute("SELECT state, creator, assignee FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not task:
+                raise GatewayError("task not found", "NOT_FOUND")
+            if task["state"] not in ("queued", "running", "reported"):
+                raise GatewayError("task is not eligible for verifier assignment", "CONFLICT")
+            self.agent_exists(db, verifier)
+            scopes = db.execute("SELECT scopes FROM agents WHERE id=?", (verifier,)).fetchone()
+            if "task:verify" not in json.loads(scopes["scopes"]):
+                raise GatewayError("verifier lacks task:verify scope", "FORBIDDEN")
+            if verifier in (task["creator"], task["assignee"]):
+                raise GatewayError("creator/worker cannot verify their own task", "FORBIDDEN")
+            verifier_domain = self.control_domain(db, verifier)
+            creator_domain = self.control_domain(db, task["creator"])
+            worker_domain = self.control_domain(db, task["assignee"])
+            if (not verifier_domain or not creator_domain or not worker_domain or
+                    verifier_domain in (creator_domain, worker_domain)):
+                raise GatewayError("reviewer independence not established by configured control domains", "FORBIDDEN")
+            old = db.execute("""SELECT verifier, invalidated FROM verifier_assignments
+                                 WHERE task_id=?""", (task_id,)).fetchone()
+            if old and not old["invalidated"]:
+                if old["verifier"] != verifier:
+                    raise GatewayError("task already assigned to another verifier; unassign first", "CONFLICT")
+                return {"task_id": task_id, "verifier": verifier, "unchanged": True}
+            if old:
+                # Only this explicit operator call may supersede a tombstone.
+                db.execute("""UPDATE verifier_assignments
+                                 SET verifier=?, assigned_by=?, created=?, invalidated=0,
+                                     invalidated_at=NULL, invalidated_reason=NULL
+                               WHERE task_id=?""", (verifier, actor.agent_id, now(), task_id))
+                action = "verifier.reassign"
+            else:
+                db.execute("""INSERT INTO verifier_assignments(task_id,verifier,assigned_by,created)
+                              VALUES (?,?,?,?)""", (task_id, verifier, actor.agent_id, now()))
+                action = "verifier.assign"
+            self.audit(db, actor.agent_id, action, task_id,
+                       {"verifier": verifier, "domain": verifier_domain,
+                        "previous_verifier": old["verifier"] if old else None})
+        return {"task_id": task_id, "verifier": verifier, "unchanged": False}
+
+    def verifier_unassign(self, actor: Principal, task_id: str) -> dict[str, Any]:
+        """Clear an assignment, including a tombstone.
+
+        `blocked` is included so an operator can remove a compromised reviewer
+        while the task is quarantined; a blocked task still cannot be newly
+        assigned until it returns to the queue.
+        """
+        actor.require("*")
+        self.required(task_id, "task_id")
+        with self.tx() as db:
+            task = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not task:
+                raise GatewayError("task not found", "NOT_FOUND")
+            if task["state"] not in ("queued", "running", "blocked", "reported"):
+                raise GatewayError("completed task reviewer cannot be changed", "CONFLICT")
+            existing = db.execute("""SELECT verifier, invalidated FROM verifier_assignments
+                                      WHERE task_id=?""", (task_id,)).fetchone()
+            if existing:
+                db.execute("DELETE FROM verifier_assignments WHERE task_id=?", (task_id,))
+                self.audit(db, actor.agent_id, "verifier.unassign", task_id,
+                           {"verifier": existing["verifier"],
+                            "was_invalidated": bool(existing["invalidated"]),
+                            "task_state": task["state"]})
+        return {"task_id": task_id, "changed": bool(existing)}
+
+    def verifier_assignments(self, actor: Principal) -> list[dict[str, Any]]:
+        actor.require("*")
+        with self.read_tx() as db:
+            rows = db.execute("""SELECT task_id,verifier,assigned_by,created,
+                                        invalidated,invalidated_at,invalidated_reason
+                                 FROM verifier_assignments ORDER BY task_id""").fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["invalidated"] = bool(item["invalidated"])
+            result.append(item)
+        return result
+
     def agents(self, actor: Principal) -> list[dict[str, Any]]:
         actor.require("agent:read")
         with self.tx() as db:
@@ -391,6 +616,11 @@ class Gateway:
                     raise GatewayError("idempotency key reused with different task", "CONFLICT")
                 return {"task_id": previous["id"], "state": previous["state"], "deduplicated": True}
             self.agent_exists(db, assignee)
+            if actor.agent_id != "operator" and actor.agent_id != assignee:
+                permitted = db.execute("""SELECT 1 FROM delegation_grants
+                    WHERE creator=? AND assignee=?""", (actor.agent_id, assignee)).fetchone()
+                if not permitted:
+                    raise GatewayError("task delegation to this assignee is not authorized", "FORBIDDEN")
             task_id = uid("tsk")
             stamp = now()
             db.execute("""INSERT INTO tasks
@@ -584,6 +814,26 @@ class Gateway:
                 raise GatewayError("task is not awaiting verification", "CONFLICT")
             if actor.agent_id in (row["assignee"], row["creator"]):
                 raise GatewayError("creator or worker cannot verify their own task", "FORBIDDEN")
+            # The Principal was resolved before BEGIN IMMEDIATE and may predate a
+            # revocation or scope narrowing, so re-read the live agent row here.
+            reviewer = db.execute("SELECT scopes, revoked FROM agents WHERE id=?",
+                                  (actor.agent_id,)).fetchone()
+            if not reviewer or reviewer["revoked"]:
+                raise GatewayError("unknown or revoked agent", "NOT_FOUND")
+            if "task:verify" not in json.loads(reviewer["scopes"]):
+                raise GatewayError("verifier lacks task:verify scope", "FORBIDDEN")
+            assigned = db.execute("""SELECT verifier, invalidated FROM verifier_assignments
+                                      WHERE task_id=?""", (task_id,)).fetchone()
+            if not assigned or assigned["verifier"] != actor.agent_id:
+                raise GatewayError("task has no matching operator-assigned verifier", "FORBIDDEN")
+            if assigned["invalidated"]:
+                raise GatewayError("verifier assignment was invalidated by a control-domain change", "FORBIDDEN")
+            verifier_domain = self.control_domain(db, actor.agent_id)
+            creator_domain = self.control_domain(db, row["creator"])
+            worker_domain = self.control_domain(db, row["assignee"])
+            if (not verifier_domain or not creator_domain or not worker_domain or
+                    verifier_domain in (creator_domain, worker_domain)):
+                raise GatewayError("configured control domains do not establish reviewer separation", "FORBIDDEN")
             state = "succeeded" if approved else "failed"
             db.execute("INSERT INTO verifications(task_id,verifier,approved,evidence,created) VALUES (?,?,?,?,?)",
                        (task_id, actor.agent_id, int(approved), serialized, now()))
@@ -775,6 +1025,7 @@ class Gateway:
 
     def schedule_create(self, actor: Principal, assignee: str, payload: Any,
                         interval_seconds: int) -> dict[str, Any]:
+        """Out-of-band operator approval for recurring tasks, not an agent delegation."""
         actor.require("*")
         if not isinstance(interval_seconds, int) or not 60 <= interval_seconds <= 2592000:
             raise GatewayError("interval_seconds must be 60..2592000")
@@ -804,6 +1055,11 @@ class Gateway:
         return {"schedule_id": schedule_id, "enabled": False}
 
     def schedule_tick(self, actor: Principal) -> dict[str, Any]:
+        """Dispatch operator-provisioned schedules using the bootstrap identity only.
+
+        This privileged path intentionally differs from task_create(agent,...).
+        A remote agent with task:create cannot provision or tick schedules.
+        """
         actor.require("*")
         created: list[str] = []
         with self.tx() as db:

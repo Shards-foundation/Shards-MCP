@@ -1,5 +1,5 @@
--- Operator-owned SKILL.md registry. Imported text is inert and never executed by the Worker.
--- Apply after 0002_operator_settings.sql and before deploying the Skills UI.
+-- Source-reconciled from deployed EU D1 schema, 15 Nov 2026.
+-- Idempotent create-only migration: retains existing owner data and credentials.
 CREATE TABLE IF NOT EXISTS operator_skills (
   id TEXT NOT NULL PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES operator_accounts(id),

@@ -1,5 +1,5 @@
--- Authenticated MCP request receipts. A receipt proves use of a scoped token,
--- not agent process uptime or the provenance of the caller's software.
+-- Source-reconciled from deployed EU D1 schema, 15 Nov 2026.
+-- Authenticated activity records are not evidence that a client is presently online.
 CREATE TABLE IF NOT EXISTS agent_connection_activity (
   agent_id TEXT NOT NULL PRIMARY KEY REFERENCES agents(id),
   first_authenticated_at TEXT NOT NULL,

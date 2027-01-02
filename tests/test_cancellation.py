@@ -39,6 +39,8 @@ class CancellationTests(unittest.TestCase):
             self.root, "other", "test", [],
             ["task:create", "task:read", "task:cancel"],
         )
+        self.gateway.delegation_grant(self.root, self.creator_entry["agent_id"],
+                                      self.worker_entry["agent_id"])
         self.creator = self.gateway.authenticate(self.creator_entry["token"])
         self.worker = self.gateway.authenticate(self.worker_entry["token"])
         self.other = self.gateway.authenticate(self.other_entry["token"])
@@ -120,6 +122,10 @@ class CancellationTests(unittest.TestCase):
         reviewer = self.gateway.register(
             self.root, "reviewer", "test", [], ["task:verify"]
         )
+        self.gateway.controller_set(self.root, self.creator.agent_id, "origin-team")
+        self.gateway.controller_set(self.root, self.worker.agent_id, "worker-team")
+        self.gateway.controller_set(self.root, reviewer["agent_id"], "review-team")
+        self.gateway.verifier_assign(self.root, running, reviewer["agent_id"])
         self.gateway.task_verify(
             self.gateway.authenticate(reviewer["token"]), running, True,
             {"case": "independent validation passed"},
@@ -176,6 +182,7 @@ class CancellationHttpTests(unittest.TestCase):
         self.worker = self.gateway.register(
             root, "worker", "test", [], ["task:read", "task:claim"],
         )
+        self.gateway.delegation_grant(root, self.sender["agent_id"], self.worker["agent_id"])
         self.a2a = A2AAdapter(self.gateway, "http://127.0.0.1:8787")
         self.http = ThreadingHTTPServer(
             ("127.0.0.1", 0), make_handler(self.gateway, set(), a2a=self.a2a)

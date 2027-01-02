@@ -45,6 +45,10 @@ class GatewayInteropE2ETests(unittest.TestCase):
             admin, "observer", "read-only-client", [],
             ["agent:heartbeat"],
         )
+        self.gateway.delegation_grant(admin, self.creator["agent_id"], self.worker["agent_id"])
+        self.gateway.controller_set(admin, self.creator["agent_id"], "origin-team")
+        self.gateway.controller_set(admin, self.worker["agent_id"], "worker-team")
+        self.gateway.controller_set(admin, self.verifier["agent_id"], "review-team")
         self.start_server()
 
     def start_server(self):
@@ -203,6 +207,8 @@ class GatewayInteropE2ETests(unittest.TestCase):
         self.assertTrue(self.tool(worker, "task_complete", {
             "task_id": task["task_id"], "success": True, "result": "again",
         })["isError"])
+        self.gateway.verifier_assign(self.gateway.authenticate(self.secret),
+                                     task["task_id"], self.verifier["agent_id"])
         approved = self.assert_ok(verifier, "task_verify", {
             "task_id": task["task_id"], "approved": True,
             "evidence": {"review": "output matched task input", "tests": 1},
@@ -221,13 +227,17 @@ class GatewayInteropE2ETests(unittest.TestCase):
         self.assertEqual(self.assert_ok(worker, "message_poll")["messages"], [])
         self.assertTrue(self.assert_ok(admin, "audit_verify")["valid"])
 
-    def test_subprocess_stdio_bridge_scope_isolation_and_revocation(self):
+    def test_stdio_token_file_scope_isolation_and_revocation(self):
         env = os.environ.copy()
         env.pop("SHARDS_ADMIN_TOKEN", None)
         env.pop("SHARDS_ADMIN_TOKEN_FILE", None)
+        env.pop("SHARDS_AGENT_TOKEN", None)
+        token_file = Path(self.temp.name) / "observer.token"
+        token_file.touch(mode=0o600)
+        token_file.write_text(self.observer["token"] + "\n", encoding="ascii")
         env.update({
             "SHARDS_GATEWAY_URL": self.base_url,
-            "SHARDS_AGENT_TOKEN": self.observer["token"],
+            "SHARDS_AGENT_TOKEN_FILE": str(token_file),
         })
         packets = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize",

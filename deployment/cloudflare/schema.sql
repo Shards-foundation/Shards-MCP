@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS route_budgets (
   PRIMARY KEY(window_key,operation)
 );
 
--- Operator account baseline. Existing installations apply migrations/0002_operator_settings.sql.
+-- Production schema reconciliation (create-only; see migrations/0002-0004)
+-- migrations/0002_operator_settings.sql
 -- Shards MCP Edge operator settings, created only after PR review and predeploy D1 backup.
 -- Independent of the Python gateway and tenant-wide agent authorisation.
 CREATE TABLE IF NOT EXISTS operator_accounts (
@@ -115,8 +116,9 @@ CREATE INDEX IF NOT EXISTS idx_operator_ssh_keys_owner ON operator_ssh_keys(owne
 
 CREATE INDEX IF NOT EXISTS idx_agents_created_by ON agents(created_by,created_at DESC);
 
--- Operator-owned SKILL.md registry. Imported text is inert and never executed by the Worker.
--- Apply after 0002_operator_settings.sql and before deploying the Skills UI.
+-- migrations/0003_operator_skills.sql
+-- Source-reconciled from deployed EU D1 schema, 15 Nov 2026.
+-- Idempotent create-only migration: retains existing owner data and credentials.
 CREATE TABLE IF NOT EXISTS operator_skills (
   id TEXT NOT NULL PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES operator_accounts(id),
@@ -133,8 +135,9 @@ CREATE TABLE IF NOT EXISTS operator_skills (
 );
 CREATE INDEX IF NOT EXISTS idx_operator_skills_owner ON operator_skills(owner_id,created_at DESC);
 
--- Authenticated MCP request receipts. A receipt proves use of a scoped token,
--- not agent process uptime or the provenance of the caller's software.
+-- migrations/0004_agent_connection_activity.sql
+-- Source-reconciled from deployed EU D1 schema, 15 Nov 2026.
+-- Authenticated activity records are not evidence that a client is presently online.
 CREATE TABLE IF NOT EXISTS agent_connection_activity (
   agent_id TEXT NOT NULL PRIMARY KEY REFERENCES agents(id),
   first_authenticated_at TEXT NOT NULL,

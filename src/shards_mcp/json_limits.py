@@ -7,8 +7,46 @@ for full syntax validation.
 """
 from __future__ import annotations
 
+import json
+import math
+from typing import Any
+
 
 MAX_JSON_DEPTH = 128
+
+
+def reject_nonfinite(value: str) -> None:
+    raise ValueError("non-finite JSON constant")
+
+
+def reject_overflowing_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError("non-finite JSON numeric value")
+    return parsed
+
+
+def reject_duplicate_properties(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON payloads with ambiguous duplicate properties must fail closed."""
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON object property")
+        obj[key] = value
+    return obj
+
+
+def strict_json_loads(data: str | bytes) -> Any:
+    """Parse untrusted JSON without ambiguous members or non-finite numbers.
+
+    Callers must treat the parsed value, not the original bytes, as the only
+    authoritative representation: duplicate members and ``NaN``/``Infinity``
+    constants are accepted by the default decoder and can hide content.
+    """
+    enforce_json_depth(data)
+    return json.loads(data, object_pairs_hook=reject_duplicate_properties,
+                      parse_constant=reject_nonfinite,
+                      parse_float=reject_overflowing_float)
 
 
 def enforce_json_depth(data: str | bytes, max_depth: int = MAX_JSON_DEPTH) -> None:
