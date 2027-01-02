@@ -29,8 +29,10 @@ test('Connect Agents serves real mobile wizard, has source parity, and never cla
 test('Agent activity D1 migration matches the baseline and has no fabricated online flag',()=>{
  const sql=fs.readFileSync(new URL('./migrations/0004_agent_connection_activity.sql',import.meta.url),'utf8');
  const baseline=fs.readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
- const marker='-- Authenticated MCP request receipts.';
- assert.equal(baseline.slice(baseline.indexOf(marker)).trim(),sql.slice(sql.indexOf(marker)).trim());
+ const start='CREATE TABLE IF NOT EXISTS agent_connection_activity';
+ // 0004 is the last schema section, so a tail comparison is exact; require both anchors to exist first.
+ assert.ok(baseline.includes(start)&&sql.includes(start),'Both schema and migration must define agent_connection_activity');
+ assert.equal(baseline.slice(baseline.indexOf(start)).trim(),sql.slice(sql.indexOf(start)).trim());
  assert.match(sql,/CREATE TABLE IF NOT EXISTS agent_connection_activity/);
  assert.match(sql,/PRIMARY KEY REFERENCES agents\(id\)/);
 });
@@ -130,7 +132,11 @@ test('signed operator sees only owned agents, validated MCP bearer logs a receip
   r=await edge.fetch(make('/manage/api/connections/revoke',signed1,'POST',{agent_id:agents[0].id}),env);
   assert.equal(r.status,200);assert.equal((await r.json()).revoked,true);assert.ok(tokens[0].revoked_at);
   r=await edge.fetch(new Request(origin+'/mcp',{method:'POST',headers:{'authorization':'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list',params:{}})}),env);
-  assert.equal(r.status,200);
-  const data=await r.json();assert.equal(data.result.tools.some(x=>x.name==='shards_agent_identity'),false,'Revoked token must not expose private tools');
+  assert.equal(r.status,401,'A revoked credential must be rejected, never silently downgraded to anonymous');
+  assert.match(r.headers.get('www-authenticate')||'',/invalid_token/);
+  assert.equal((await r.json()).result,undefined,'Revoked token must not receive a tools listing');
+  r=await edge.fetch(new Request(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/list',params:{}})}),env);
+  assert.equal(r.status,200,'Anonymous discovery still works without a credential');
+  assert.equal((await r.json()).result.tools.some(x=>x.name==='shards_agent_identity'),false,'Anonymous discovery exposes public tools only');
  }finally{sandbox.fetch=original}
 });
