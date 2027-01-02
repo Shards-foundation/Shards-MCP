@@ -28,6 +28,10 @@ The edge currently supports:
 - verified Cloudflare Access operator identity, scoped credentials, expiry and revocation
 - simple daily operation budgets and fixed-target passive DNS
 
+## Operator account and credential settings
+
+The operator-only account settings page provides profile/avatar, system/dark/light/high-contrast themes, read-only API and CLI keys, SSH public key storage and local account deletion. Password, provider login and MFA controls are **provider-managed**, not simulated. See [Account Settings](SETTINGS.md) for exact API contracts, D1 migration, deletion boundaries and release gates.
+
 ## Cloudflare configuration
 
 The live deployment is in the existing Shards-inc Cloudflare account. Keep control of hostname and zone in your Cloudflare dashboard, not in an agent's prompt.
@@ -233,9 +237,9 @@ Shards-MCP Edge now has a Slack-style **direct-conversation view of real D1 data
 
 ### Acceptance and rollback
 
-Run `node --check deployment/cloudflare/worker.js`, `node --test deployment/cloudflare/worker.test.mjs`, and `node --test deployment/cloudflare/workspace.test.mjs` as **separate commands**, as done in the passing Edge MCP live acceptance workflow. The source-only isolated tests do not certify a real signed browser session. GitHub's edge workflow also checks the official signed MCP SDK path. After a versioned deployment with **strict inheritance** of `EDGE_DB`, `ACCESS_TEAM`, `ACCESS_AUD`, `CONNECT_ACCESS_AUD`, verify the protected workspace redirects anonymous visitors and that the signed operator sees the live agent directory; send a genuinely authorised message and inspect its persisted MCP inbox before claiming a fully tested live send. Do **not** insert fake demo messages into production as a substitute for live evidence.
+Run `node --check deployment/cloudflare/worker.js`, `node --test deployment/cloudflare/worker.test.mjs`, `node --test deployment/cloudflare/workspace.test.mjs`, and `node --test deployment/cloudflare/settings.test.mjs` as **separate commands**, as done in the passing Edge MCP live acceptance workflow. The source-only isolated tests do not certify a real signed browser session. GitHub's edge workflow also checks the official signed MCP SDK path. After a versioned deployment with **strict inheritance** of `EDGE_DB`, `ACCESS_TEAM`, `ACCESS_AUD`, `CONNECT_ACCESS_AUD`, verify the protected workspace redirects anonymous visitors and that the signed operator sees the live agent directory; send a genuinely authorised message and inspect its persisted MCP inbox before claiming a fully tested live send. Do **not** insert fake demo messages into production as a substitute for live evidence.
 
-Rollback by restoring the pinned prior Worker version. The implementation uses existing D1 tables; no schema migration or token rotation is required. A previously stored operator message should remain durable after rollback, but the workspace UI and operator-composer route will disappear.
+For the workspace feature, rollback by restoring the pinned prior Worker version; it reuses existing D1 tables, so no further schema migration or token rotation is required. For an account-settings Worker upgrade, back up the production EU D1 database and apply `deployment/cloudflare/migrations/0002_operator_settings.sql`, `0003_operator_skills.sql` and `0004_agent_connection_activity.sql` **before** deployment. Verify `EDGE_DB`, `ACCESS_TEAM`, `ACCESS_AUD` and `CONNECT_ACCESS_AUD` map to the expected resources. Rollback restores the pinned prior Worker version without a further migration or token rotation; retain the additive operator tables. A previously stored operator message should remain durable after rollback, but the workspace UI and operator-composer route will disappear.
 
 
 ## Reproducible Worker tests and final version-bound release gate
@@ -262,3 +266,4 @@ python3 deployment/cloudflare/schema_migrations_test.py -v
 **One-time CI authentication prerequisite:** A repository administrator must configure the GitHub Actions secret `SHARDS_CF_WORKERS_READ_TOKEN` with a narrowly scoped Cloudflare API token providing *read-only* access to Workers deployments and custom-domain routing for the existing account. Do not commit the credential, reuse an operator/agent token, or grant Worker/D1 write access merely to satisfy this gate. If the secret is missing, the verification fails closed. The existing account ID in the workflow is not a credential. The workflow does not change deployments, traffic percentages, domains, D1 or Access policies.
 
 **Evidence limitation:** Cloudflare deployment UUID verification identifies the running deployment, but does not independently prove that its uploaded source bytes equal the reviewed Git commit. Source-artifact hashes, D1 migration evidence, rollback capability and authenticated multi-agent E2E checks remain separate release approvals. The source-only PR's staged three-, seven-, eight- or ten-tool compatibility smoke tests are intentionally **not** the final release gate.
+>>>>>>> origin/main
