@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkPortalBoundary } from './portal_boundary_check.mjs';
 
-function mockGateway({ anonymousListStatus = 401, anonymousCallStatus = 401, invalidStatus = 401, challenge = true, authChallenge = 'Bearer realm="OAuth"', metadataValid = true, metadataMalformed = false, resource = 'https://portal.shardsinc.co.uk/mcp' } = {}) {
+function mockGateway({ anonymousListStatus = 401, anonymousCallStatus = 401, invalidStatus = 401, challenge = true, callChallenge, authChallenge = 'Bearer realm="OAuth"', metadataValid = true, metadataMalformed = false, authorizationServers = ['https://portal.shardsinc.co.uk'], resource = 'https://portal.shardsinc.co.uk/mcp' } = {}) {
+  const callChallengeOn = callChallenge ?? challenge;
   const seen = [];
   async function fetchImpl(url, opts) {
     const body = opts.body && JSON.parse(opts.body);
@@ -12,13 +13,14 @@ function mockGateway({ anonymousListStatus = 401, anonymousCallStatus = 401, inv
         status: 200, headers: { 'Content-Type': 'application/json' },
       });
       return Response.json(metadataValid
-        ? { resource, authorization_servers: ['https://portal.shardsinc.co.uk'] }
+        ? { resource, authorization_servers: authorizationServers }
         : { authorization_servers: [] });
     }
     const invalid = !!opts.headers.Authorization;
+    const sendChallenge = body?.method === 'tools/call' ? callChallengeOn : challenge;
     return new Response(JSON.stringify({ error: 'invalid_token' }), {
       status: invalid ? invalidStatus : body?.method === 'tools/list' ? anonymousListStatus : body?.method === 'tools/call' ? anonymousCallStatus : 401,
-      headers: challenge ? { 'WWW-Authenticate': authChallenge } : {},
+      headers: sendChallenge ? { 'WWW-Authenticate': authChallenge } : {},
     });
   }
   return { fetchImpl, seen };
@@ -70,8 +72,36 @@ test('a challenge advertising only Basic fails closed', async () => {
   );
 });
 
+test('a bare Bearer scheme followed by another challenge is accepted', async () => {
+  const result = await checkPortalBoundary(mockGateway({
+    authChallenge: 'Bearer, Basic realm="other"',
+  }));
+  assert.equal(result.verdict, 'PASS');
+});
+
+test('a Bearer token only inside a quoted parameter is not a challenge', async () => {
+  await assert.rejects(
+    checkPortalBoundary(mockGateway({ authChallenge: 'Basic realm="x, Bearer y"' })),
+    /advertise OAuth Bearer/,
+  );
+});
+
+test('anonymous tool-execution denial without a Bearer challenge fails closed', async () => {
+  await assert.rejects(
+    checkPortalBoundary(mockGateway({ callChallenge: false })),
+    /tool-execution denial must advertise OAuth Bearer/,
+  );
+});
+
 test('invalid resource metadata fails closed', async () => {
   await assert.rejects(checkPortalBoundary(mockGateway({ metadataValid: false })), /Resource metadata must identify the exact protected endpoint/);
+});
+
+test('a correct resource with an insecure authorization server fails closed', async () => {
+  await assert.rejects(
+    checkPortalBoundary(mockGateway({ authorizationServers: ['http://insecure.example'] })),
+    /secure authorization server/,
+  );
 });
 
 test('malformed OAuth JSON is rejected without leaking its response body', async () => {
