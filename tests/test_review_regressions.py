@@ -31,6 +31,8 @@ class ReviewCoreTests(unittest.TestCase):
         self.a, self.b = self.g.authenticate(a["token"]), self.g.authenticate(b["token"])
         self.id_a, self.id_b = self.a.agent_id, self.b.agent_id
         self.g.delegation_grant(self.root, self.id_a, self.id_b)
+        self.g.controller_set(self.root, self.id_a, "origin-team")
+        self.g.controller_set(self.root, self.id_b, "worker-team")
 
     def tearDown(self):
         self.temp.cleanup()
@@ -65,6 +67,8 @@ class ReviewCoreTests(unittest.TestCase):
         self.g.task_complete(self.b, tid, True, {"ok": True})
         reviewer = self.g.register(self.root, "reviewer", "test", [], ["task:verify", "task:read"])
         verifier = self.g.authenticate(reviewer["token"])
+        self.g.controller_set(self.root, verifier.agent_id, "review-team")
+        self.g.verifier_assign(self.root, tid, verifier.agent_id)
         for evidence in ({}, [], 0, False, None, "", "short", {"x": None}, [None], {"": ""}, {"outer": [None, {}]}):
             with self.subTest(evidence=evidence):
                 with self.assertRaises(GatewayError):
@@ -132,8 +136,23 @@ class ReviewCoreTests(unittest.TestCase):
         with self.assertRaises(GatewayError) as denial:
             self.g.task_verify(creator, task, True, {"summary": "self-confirmation"})
         self.assertEqual(denial.exception.code, "FORBIDDEN")
+        # Seed a matching assignment row for the creator so the in-transaction
+        # creator check, not the assignment guard, is what denies the attempt.
+        with self.g.tx() as db:
+            db.execute("""INSERT INTO verifier_assignments(task_id,verifier,assigned_by,created)
+                          VALUES (?,?,?,?)""",
+                       (task, creator.agent_id, "operator", "2026-01-01T00:00:00Z"))
+        with self.assertRaises(GatewayError) as seeded:
+            self.g.task_verify(creator, task, True, {"summary": "self-confirmation"})
+        self.assertEqual(seeded.exception.code, "FORBIDDEN")
+        self.assertEqual(self.g.task_get(creator, task)["state"], "reported")
+        with self.g.tx() as db:
+            db.execute("DELETE FROM verifier_assignments WHERE task_id=?", (task,))
         independent = self.g.register(self.root, "different-verifier", "test", [],
                                       ["task:verify", "task:read"])
+        self.g.controller_set(self.root, creator.agent_id, "other-creator")
+        self.g.controller_set(self.root, independent["agent_id"], "review-team")
+        self.g.verifier_assign(self.root, task, independent["agent_id"])
         self.assertEqual(self.g.task_verify(self.g.authenticate(independent["token"]),
                                             task, True, {"summary": "checked externally"})["state"],
                          "succeeded")
