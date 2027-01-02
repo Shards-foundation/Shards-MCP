@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from . import __version__
+from .config import admin_token_candidates
 from .core import canonical
 
 
@@ -36,8 +37,8 @@ class AgentClient:
             raise ValueError("gateway URL must not contain credentials, query or fragment")
         if not token or len(token) < 32:
             raise ValueError("SHARDS_AGENT_TOKEN is required")
-        # Never use a bootstrap administrator credential when it is in the same environment.
-        if os.getenv("SHARDS_ADMIN_TOKEN") and token == os.getenv("SHARDS_ADMIN_TOKEN"):
+        # Never use a bootstrap administrator credential configured in this environment.
+        if any(token == candidate for candidate in admin_token_candidates()):
             raise ValueError("an administrator token cannot be used by the agent client")
         self.url = url.rstrip("/")
         self.token = token

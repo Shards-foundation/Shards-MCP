@@ -11,7 +11,6 @@ import re
 import socket
 import threading
 import json
-import math
 import sqlite3
 import os
 import sys
@@ -25,7 +24,8 @@ from .oauth import OAuthResourceServer
 from .a2a import A2AAdapter
 from .observability import RequestMetrics, route_class
 from .config import admin_token_from_environment
-from .json_limits import enforce_json_depth
+from .json_limits import (enforce_json_depth, reject_duplicate_properties,
+                           reject_nonfinite, reject_overflowing_float)
 from .mcp_modern import (MODERN_VERSION, SUPPORTED_VERSIONS,
                          PROTOCOL_VERSION_KEY, error as modern_error,
                          process_modern, unsupported)
@@ -155,27 +155,6 @@ def visible_tools(principal: Principal) -> list[dict[str, Any]]:
 def decode_auth(value: str) -> str:
     scheme, separator, token = value.partition(" ")
     return token if separator and scheme.casefold() == "bearer" and token and token == token.strip() else ""
-
-
-def reject_nonfinite(value: str) -> None:
-    raise ValueError("non-finite JSON constant")
-
-
-def reject_overflowing_float(value: str) -> float:
-    parsed = float(value)
-    if not math.isfinite(parsed):
-        raise ValueError("non-finite JSON numeric value")
-    return parsed
-
-
-def reject_duplicate_properties(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """JSON payloads with ambiguous duplicate properties must fail closed."""
-    obj: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError("duplicate JSON object property")
-        obj[key] = value
-    return obj
 
 
 class BoundedHTTPServer(ThreadingHTTPServer):
