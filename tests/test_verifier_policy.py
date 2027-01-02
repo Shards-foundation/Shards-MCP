@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 from shards_mcp.core import Gateway, GatewayError
@@ -345,26 +346,50 @@ class VerifierPolicyTests(unittest.TestCase):
             db.execute('DROP TRIGGER inject_audit_failure')
         self.assertEqual(self.verify(self.reviewer_actor, tid)['state'], 'succeeded')
 
-    def test_concurrent_assignment_and_verification_are_serialised(self):
+    def _race(self, jobs):
+        """Release every job at once so contention is deterministic, not timing-based."""
+        barrier = threading.Barrier(len(jobs))
+        def run(job):
+            barrier.wait(timeout=30)
+            try:
+                return job()
+            except GatewayError as exc:
+                return exc.code
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            return list(pool.map(run, jobs))
+
+    def test_concurrent_verification_commits_exactly_one_terminal_state(self):
         tid = self.task()
-        def assign():
-            try:
-                return self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])['unchanged']
-            except GatewayError as exc:
-                return exc.code
-        def verify():
-            try:
-                return self.g.task_verify(self.reviewer_actor, tid, True,
-                                          {'evidence': 'concurrent serialisation probe'})['state']
-            except GatewayError as exc:
-                return exc.code
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(lambda job: job(), (assign, verify, assign, verify)))
-        self.assertIn('succeeded', results)
+        self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])
+        actor = self.g.authenticate(self.reviewer['token'])
+        results = self._race([
+            (lambda n=n: self.g.task_verify(actor, tid, True, {'evidence': f'racer-{n}'})['state'])
+            for n in range(4)])
         self.assertEqual(results.count('succeeded'), 1)
+        self.assertEqual(results.count('CONFLICT'), 3)
         with self.g.read_tx() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifications').fetchone()[0], 1)
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifier_assignments').fetchone()[0], 1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM verifications WHERE task_id=?',
+                                        (tid,)).fetchone()[0], 1)
+        self.assertEqual(self.g.task_get(self.actor, tid)['state'], 'succeeded')
+        self.assertTrue(self.g.audit_verify(self.root)['valid'])
+
+    def test_concurrent_assignment_of_different_verifiers_keeps_one_row(self):
+        tid = self.task()
+        results = self._race([
+            (lambda v=v: self.g.verifier_assign(self.root, tid, v)['unchanged'])
+            for v in (self.reviewer['agent_id'], self.alternative['agent_id'])])
+        self.assertEqual(results.count('CONFLICT'), 1)
+        self.assertEqual(len(self.g.verifier_assignments(self.root)), 1)
+        self.assertTrue(self.g.audit_verify(self.root)['valid'])
+
+    def test_concurrent_identical_assignments_insert_once(self):
+        tid = self.task()
+        results = self._race([
+            (lambda: self.g.verifier_assign(self.root, tid, self.reviewer['agent_id'])['unchanged'])
+            for _ in range(4)])
+        self.assertEqual(results.count(False), 1)
+        self.assertEqual(results.count(True), 3)
+        self.assertEqual(len(self.g.verifier_assignments(self.root)), 1)
         self.assertTrue(self.g.audit_verify(self.root)['valid'])
 
     def test_migration_adds_tombstone_columns_without_touching_rows(self):
