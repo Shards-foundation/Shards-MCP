@@ -14,16 +14,19 @@ Public tools:
 - `shards_gateway_status` — real deployed edge service metadata.
 - `shards_systems_catalog` — real Shards R&D project and service URLs.
 - `shards_dns_lookup` — passive DNS via Cloudflare DoH for validated public domain names.
-- `shards_skill_search` — lexical discovery of first-party Shards Skills from the published catalogue; no scripts run.
-- `shards_skill_read` — read an exact first-party Shards skill instruction file from the public repository.
+- `shards_skill_search` — lexical discovery of admitted first-party Shards Skills from the published catalogue and curated Shards Core registry; exact matches first, then alternating curated and catalogue hits; no scripts run. `first_party_only:false` includes unadmitted catalogue metadata.
+- `shards_skill_read` — read an exact first-party Shards skill instruction file from the public repository (`skills/` catalogue or `plugins/shards-core/skills/` curated), with source provenance; no execution or installation.
 - `shards_repo_document` — read an approved public Shards repository's README, AGENTS or SECURITY document.
 - `shards_open_prs` — list up to ten live public GitHub pull requests for approved Shards repositories.
+- `shards_issue_read` — read one live public GitHub issue by exact number from an approved Shards repository, with a bounded 6,000-character body excerpt and an explicit untrusted-content note; pull requests are flagged, not mislabelled.
+- `shards_pr_read` — read one public pull request by number; returns exact head/base commit SHAs and bounded metadata, never a diff or a write. The mutable PR endpoint bypasses the Edge cache and includes a retrieval timestamp; independently recheck exact revisions before consequential actions.
+- `shards_commit_read` — read one public commit by its full 40-character SHA; returns a bounded message and parent SHAs; requests no file patches or GitHub credentials. Commit messages remain arbitrary untrusted text.
 
-The four additional research tools remain **source-only until deployed**. They read fixed public GitHub origins and are not GitHub write permissions, private repository access, skill installation or agent authentication.
+New research capabilities remain **source-only until deployed**. They read fixed public GitHub origins and are not GitHub write permissions, private repository access, skill installation or agent authentication.
 
 ### Claude Desktop / Claude.ai
 
-Open **Customize → Connectors → Add → Custom → Web**, name it **Shards MCP**, enter `https://mcp.shardsinc.co.uk/mcp` and select *No sign-in* for public discovery. Review the tool permissions. Claude may vary these controls by account/workspace. For **nine existing protected agent tools**, the operator must first issue a distinct `smcp_...` key at the **Edge operator console** `https://mcp.shardsinc.co.uk/manage` with exactly the needed scopes. In Claude's **Add custom connector** flow, retain the same `https://mcp.shardsinc.co.uk/mcp` URL and use **Request headers** to configure **header name** `Authorization` and **header value** `Bearer <the Edge-issued scoped key>`. Choose the fixed-header/no-sign-in method rather than pretending a bearer token is OAuth. Never put the key in a prompt, screenshot, repository or shared configuration. Verify success by invoking `shards_agent_identity` in a Claude chat: it must return that exact enrolled principal and effective scopes; `shards_agents_list` is a safe second check. The key issued by the **separate Agent Hub** is not proven interchangeable with an Edge `smcp_` key.
+Open **Customize → Connectors → Add → Custom → Web**, name it **Shards MCP**, enter `https://mcp.shardsinc.co.uk/mcp` and select *No sign-in* for public discovery. Review the tool permissions. Claude may vary these controls by account/workspace. For **protected agent tools**, the operator must first issue a distinct `smcp_...` key at the **Edge operator console** `https://mcp.shardsinc.co.uk/manage` with exactly the needed scopes. In Claude's **Add custom connector** flow, retain the same `https://mcp.shardsinc.co.uk/mcp` URL and use **Request headers** to configure **header name** `Authorization` and **header value** `Bearer <the Edge-issued scoped key>`. Choose the fixed-header/no-sign-in method rather than pretending a bearer token is OAuth. Never put the key in a prompt, screenshot, repository or shared configuration. Verify success by invoking `shards_agent_identity` in a Claude chat: it must return that exact enrolled principal and effective scopes; `shards_agents_list` is a safe second check. The key issued by the **separate Agent Hub** is not proven interchangeable with an Edge `smcp_` key.
 
 **Claude Free single-connector constraint:** to change headers on an existing custom connector, Claude's current Help Center instructs removing and re-adding that **same** connector; do not buy or create a second slot. Only the user can approve connector configuration and enter the secret in Claude's secure header field. See [Claude's current custom connector and request-header guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
@@ -103,7 +106,7 @@ curl -sS https://mcp.shardsinc.co.uk/mcp \
   --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"example","version":"1.0"}}}'
 ```
 
-Then call `tools/list`, then `tools/call` with `name` `shards_gateway_status`. The proposed source supports **16 tools total**, 7 public and 9 credential-protected. The currently deployed Worker still exposes 3 public tools until the reviewed change is rolled out. MCP `tools/list` is authoritative.
+Then call `tools/list`, then `tools/call` with `name` `shards_gateway_status`. The proposed source supports **20 tools total**, 10 public and 10 credential-protected (21 with the optional Kernel bridge). The live inventory depends on the separately deployed Worker revision; MCP `tools/list` is authoritative. These counts describe the bearer tool inventory; the separate signed `/connect` route exposes the ten public tools plus `shards_user_identity` (eleven), not the private agent tools.
 
 ## Operator-issued agent identity — real authentication
 
@@ -131,6 +134,7 @@ The source deliberately has **no hardcoded admin API key**. Signed Access identi
 | `shards_message_inbox` | At most 20 latest messages addressed to caller |
 | `shards_task_create` | Create an assigned internal coordination task with JSON input and idempotency key |
 | `shards_task_inbox` | Read only assigned tasks |
+| `shards_task_get` | Read one task the caller created or was assigned, tenant-scoped and read-only |
 | `shards_task_claim` | Atomic queued → claimed transition assigned to caller |
 | `shards_task_complete` | Claimed → completed with recorded JSON result |
 | `shards_audit_tail` | Own recent audit summaries |
@@ -141,7 +145,7 @@ The edge does not execute tasks, relay other providers' private APIs or move mon
 
 - Protected methods always require valid scoped identity, even when discoverable to anonymous MCP clients. D1 queries derive tenant and agent IDs exclusively from the validated bearer credential.
 - No arbitrary URL fetching: DNS tools use a fixed Cloudflare DNS-over-HTTPS endpoint, strict domain/type validation and response size limits.
-- Proposed public skill/repository tools use allowlisted Shards Foundation GitHub public origins only; redirects are denied, reads have a seven-second timeout, streaming response-size bounds and per-caller/global quotas. `shards_skill_read` returns a bounded 20,000-character preview and a `truncated` flag; imported third-party catalogue results are metadata-only.
+- Proposed public skill/repository tools use allowlisted Shards Foundation GitHub public origins only; redirects are denied, reads have a seven-second timeout, streaming response-size bounds and per-caller/global quotas. `shards_skill_read` returns a bounded 20,000-character preview, a `truncated` flag, and explicit `source_type`/`provenance`; unadmitted catalogue results (including imports) are metadata-only. The upstream catalogue has no per-entry ownership field: the Edge admits 42 explicitly reviewed `shards-` names from skills revision `e12d4fa32119e621c8dfb81b7a5aff896393a072` and the separate curated registry; new catalogue names require review before read admission. On collisions, only admitted catalogue paths take precedence over curated paths. The read schema remains restricted to valid `shards-` slugs; other slugs are rejected before network/quota use. An unadmitted valid slug with an available index returns `isError:true` with text beginning `DENIED: SKILL_NOT_FOUND:` (not structured error data). Index outages return partial curated-only search results (`partial:true`, `catalogue_status:unavailable`); admitted curated reads still work, and unresolved catalogue reads return text containing `SKILL_CATALOGUE_UNAVAILABLE`. `catalogue_admission_ref` identifies the reviewed name snapshot, not a content attestation. `provenance.ref` is the mutable `main` branch, so descriptor content can change between reads; immutable pinning is not implemented. `shards_issue_read` reads only `api.github.com/repos/Shards-foundation/<approved repo>/issues/<number>`, returns a bounded 6,000-character body excerpt, and reports GitHub 404 and upstream rate limiting as explicit errors rather than success.
 - Token values are never stored in plaintext in D1. Keys expire in 30 days and can be revoked.
 - This initial edge prototype enforces global and per-agent daily quotas but has **no independent per-IP WAF rules, zero-trust posture requirements or automated retention cron** yet.
 - Task claims do not have leasing, reconciliation of external effects, dual approval, signed audit anchor, or multi-host worker execution. The edge must not be marketed as a production-certified autonomous agent controller.

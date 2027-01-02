@@ -23,7 +23,7 @@ The edge currently supports:
 - 2026-07-28 `server/discover` subset with header routing validation
 - `tools/list`, `tools/call`, `resources/list`, `prompts/list`, `ping`
 - JSON response bodies, no SSE push/subscriptions
-- 3 public read-only tools and 9 bearer-protected tools currently live. The reviewed research-tool change proposes 7 public tools after a separate safe rollout.
+- The candidate source supports 10 public read-only tools and 10 bearer-protected tools (bridge disabled; 11 when enabled). Actual deployed inventory must be verified separately.
 - same-tenant agent discovery, messaging, tasks with atomic queued → claimed transition and own audit retrieval
 - verified Cloudflare Access operator identity, scoped credentials, expiry and revocation
 - simple daily operation budgets and fixed-target passive DNS
@@ -52,15 +52,37 @@ Credentials are automatically rejected after expiry, user revocation, agent disa
 
 For enterprise multi-tenancy, this first release intentionally provisions **only** the internal Shards tenant. A public self-service customer registration endpoint does not exist.
 
+## Follow-on authority architecture (not in this batch)
+
+This batch adds only two stateless public GitHub reads and one read-only task
+lookup. It deliberately does **not** add checkpoints, evidence records, review
+questions, approval requests, leases or a second D1 task-authority model.
+
+Any follow-on feature in that space must use one of two reviewed routes:
+
+1. the existing Python task lifecycle under `src/shards_mcp/`, with its
+   creator/worker/verifier separation, operator-managed delegation allowlist,
+   signed permits and audit rules; or
+2. a separately governed bridge with its own cross-repo contract, identity
+   mapping, audit chain and release gate.
+
+Do not create a parallel D1 task authority, grant the edge approval or
+verification verdicts, or treat a stored task row as independent review
+evidence. `shards_task_get` returns untrusted task data to a creator or
+assignee only; it is not an approval, verification or checkpoint mechanism. Its 20,000-character stored-field ceiling exceeds the current 3,500-character creation and completion limits. Lookup charges the existing scoped quota and authentication activity, but changes no task or audit state. The manual release gate verifies anonymous denial; a live authenticated participant fixture and its evidence remain a separate operator-approved production acceptance requirement.
+See [the task lifecycle skill](../../skills/task-lifecycle/SKILL.md), the
+[Python delegation allowlist](../../docs/task-delegation-allowlist.md) and the
+[architecture overview](../../docs/architecture.md).
+
 ## Opt-in Shards-Kernel GitHub issue-label bridge (source only, disabled)
 
-The Worker source now contains an opt-in authenticated tool, `shards_kernel_issue_label`, that can request one operator-approved GitHub issue label through a separate Shards-Kernel operator on Oracle. It is **disabled by default** and hidden from `tools/list` and `/api/status` unless every Worker binding is present and valid. The live deployment is unchanged and still exposes 9 protected tools.
+The Worker source now contains an opt-in authenticated tool, `shards_kernel_issue_label`, that can request one operator-approved GitHub issue label through a separate Shards-Kernel operator on Oracle. It is **disabled by default** and hidden from `tools/list` and `/api/status` unless every Worker binding is present and valid. The live deployment is unchanged by this source change.
 
 The bridge requires the distinct `kernel:github_label` scope, an exact two-agent Worker secret mapping to separate kernel actors, a Worker-held gateway identity/token, a Cloudflare Access service token for a private Tunnel origin, and a separately operator-signed v2 permit. The Edge never signs permits, never holds a GitHub token, never accepts a client-supplied actor/URL/header/credential and never retries an ambiguous effect.
 
 Kernel PR #162 merged at `61cc6e82ee25aefa0a9c95ae75aedda42a7090ae`, the source revision reported for the Oracle pilot. The operator reports terminal acceptance for the Kernel, HAProxy and the protected HTTPS route. The bridge sends `User-Agent: Shards-MCP-Kernel-Bridge` on its outbound POST. Acceptance through the deployed MCP Worker is pending. [Kernel PR #162](https://github.com/Shards-foundation/Shards-kernel/pull/162) · [Pilot evidence and Worker acceptance](../../docs/kernel-issue-label-bridge.md#verification)
 
-Every authenticated bridge call writes sanitized `audit_events` rows: when the bridge is enabled and valid, scope/budget denials write one `kernel.issue_label.denied` row, and calls reaching `kernelIssueLabel` write an `attempt` row before forwarding plus an outcome row. A denial or pre-forward audit failure blocks dispatch, and a post-forward audit failure is `UNKNOWN`, never success. When the bridge is disabled or its configuration is invalid, the Edge checks configuration before the scope/budget checks; an unscoped caller gets the generic `AUTH_REQUIRED` text, a scoped caller gets `BRIDGE_DISABLED`/`BRIDGE_NOT_CONFIGURED`, and neither writes a bridge audit or route-budget row; the existing `authenticate()` activity upsert remains. A non-200 response after the POST, including a Cloudflare Access/proxy `403` or `404`, is `UNKNOWN`/`applied:null` and is never treated as proof that no label was added. Anonymous/invalid-token calls write no D1 audit row. When enabled, `/api/status` shows 10 protected tools. The manual production release gate takes `bridge_mode=enabled` (exact 10, including `shards_kernel_issue_label`) and defaults to `disabled` (exact 9). Select `enabled` only in the approved rollout after consulting the deployment gates. [Bridge configuration, provisioning, deployment gates and rollback](../../docs/kernel-issue-label-bridge.md)
+Every authenticated bridge call writes sanitized `audit_events` rows: when the bridge is enabled and valid, scope/budget denials write one `kernel.issue_label.denied` row, and calls reaching `kernelIssueLabel` write an `attempt` row before forwarding plus an outcome row. A denial or pre-forward audit failure blocks dispatch, and a post-forward audit failure is `UNKNOWN`, never success. When the bridge is disabled or its configuration is invalid, the Edge checks configuration before the scope/budget checks; an unscoped caller gets the generic `AUTH_REQUIRED` text, a scoped caller gets `BRIDGE_DISABLED`/`BRIDGE_NOT_CONFIGURED`, and neither writes a bridge audit or route-budget row; the existing `authenticate()` activity upsert remains. A non-200 response after the POST, including a Cloudflare Access/proxy `403` or `404`, is `UNKNOWN`/`applied:null` and is never treated as proof that no label was added. Anonymous/invalid-token calls write no D1 audit row. When enabled, `/api/status` shows 11 protected tools. The manual production release gate takes `bridge_mode=enabled` (exact 11, including `shards_kernel_issue_label`) and defaults to `disabled` (exact 10). Select `enabled` only in the approved rollout after consulting the deployment gates. [Bridge configuration, provisioning, deployment gates and rollback](../../docs/kernel-issue-label-bridge.md)
 
 ## External effect isolation
 
@@ -85,9 +107,21 @@ curl -sS https://mcp.shardsinc.co.uk/mcp \
 
 A protected call without an enrolled token returns a structured MCP `isError` response with `AUTH_REQUIRED`; it does not silently succeed. A non-origin browser POST is rejected. The management route is covered by Cloudflare Access; unauthenticated web navigation redirects to its sign-in page.
 
+## Task and message mutations in this source revision
+
+For `shards_task_create` and `shards_message_send`, the request key belongs to the tenant and creator or sender. Use the identical target and payload on replay, including task title and the serialized JSON input (property order matters). A different payload is denied. A confirmed retry returns the same ID with `idempotent: true` and the current task state or the original delivery acknowledgement.
+
+The D1 batch inserts the object, inserts its scoped creation event and verifies the target, payload and event before commit. The three change counts must be `[1, 1, 0]`, or `[0, 0, 0]` for a concurrent duplicate. A matching creation event must have status `recorded` or the legacy `accepted`, with the same tenant, actor, action and object. A missing audit remains `UNAVAILABLE`. Preserve historical gaps for separate operator investigation.
+
+For `shards_task_claim` and `shards_task_complete`, the batch updates the task, writes an `accepted` event and reads back the final assignment, state, result and exact audit ID. This adds one read per attempted transition. Only `[1, 1, 0]` with a verified result confirms the transition. A missing or altered event aborts the batch.
+
+A lost or malformed receipt can follow a committed transaction. Check the task inbox and audit trail before taking further action. For outgoing messages, obtain recipient confirmation if the sender's audit is inconclusive. Preserve the original creation key. Never automatically replay an uncertain write.
+
+Run the locked local staging suite on the pinned Node version. Its mutation fixtures exercise this checkout, while historical staging fixtures use their own pinned revision. Hosted discovery and quota-consuming smoke calls require manual dispatch. Neither a source merge nor a local pass establishes hosted behavior.
+
 ## CI, acceptance and monitoring
 
-The workflow `.github/workflows/edge-smoke.yml` executes real public requests against production and checks the app source/client syntax, MCP initialise, modern discovery, tool listings, public tool execution, hostile Origin denial, invalid bearer denial and operator route protection.
+On manual dispatch, `.github/workflows/edge-smoke.yml` executes real public requests against production and checks the app source/client syntax, MCP initialise, modern discovery, tool listings, public tool execution, hostile Origin denial, invalid bearer denial and operator route protection.
 
 **Do not treat public smoke success as proof of complete operational readiness.** Additional acceptance required:
 - Actual signed administrator login, issue two nonidentical keys, verify different scopes, revoke one and prove immediate denial.
@@ -114,7 +148,7 @@ Commercial deployment status: **experimental**, no public OAuth sign-in, no reta
 
 ## Edge rate limits and verification
 
-Public tools are constrained by a global daily D1 budget and a lower daily budget per caller. Caller keys are SHA-256 digests of the UTC day and Cloudflare-provided client IP, never raw IPs. DNS input is validated **before** budget charging; invalid input cannot exhaust the shared DNS quota. The caller budget is a best-effort availability control, not a substitute for account quotas, edge WAF enforcement, abuse monitoring or periodic D1 budget cleanup. `node --test deployment/cloudflare/worker.test.mjs` checks protocol negotiation, early DNS validation, per-caller budget partitioning and token-display formatting using isolated local mocks. These tests do not prove private agent/token E2E or a new Worker deployment.
+Public tools are constrained by a global daily D1 budget and a lower daily budget per caller. Caller keys are SHA-256 digests of the UTC day and Cloudflare-provided client IP, never raw IPs. DNS input is validated **before** budget charging; invalid input cannot exhaust the shared DNS quota. The caller budget is a best-effort availability control, not a substitute for account quotas, edge WAF enforcement, abuse monitoring or periodic D1 budget cleanup. `node --test deployment/cloudflare/worker.test.mjs` checks protocol negotiation, early DNS validation, per-caller budget partitioning and token-display formatting using isolated local mocks. These tests do not prove private agent/token E2E or a new Worker deployment. GitHub API reads share provider-side unauthenticated rate limits; per-tool D1 budgets do not guarantee upstream capacity. The PR/commit reader reports upstream 403/429/5xx as unavailable without automatic retry. PR reads bypass the Edge cache; commit reads may use bounded cache. A shared upstream rate-control mechanism requires separate design and qualification across all GitHub API tools.
 
 ## Public browser Live Lab
 
@@ -149,7 +183,7 @@ Validate source before a deployment with `node --check deployment/cloudflare/wor
 3. Record the newly issued Access application **audience tag** in the Cloudflare Worker plain-text binding `CONNECT_ACCESS_AUD`. Retain `ACCESS_TEAM`, `ACCESS_AUD` and `EDGE_DB` unchanged. Use strict binding inheritance on Worker versions.
 4. Confirm an anonymous browser navigation to `/connect/profile` redirects to real Cloudflare Access login, while an authenticated browser receives the signed-identity page. A signed-in `GET /connect` must return MCP HTTP 405 rather than HTML.
 5. Test the MCP client at `https://mcp.shardsinc.co.uk/connect` (the Managed OAuth route). The client must support the RFC 8707 resource indicator and provider-managed PKCE flow. An unauthenticated non-browser MCP request should receive an OAuth `401` challenge from Access, not a fake success or arbitrary local browser token.
-6. After completing a real login, use `tools/list` and `shards_user_identity`. The supported authenticated tools are `shards_user_identity` plus the public read-only tools dynamically exposed on `/mcp` (**3 currently deployed; 7 proposed after this change**). This is *not* a general user account, internal tenant membership, or an agent enrolment feature. Existing private messages/tasks remain restricted to separately provisioned `smcp_*` agents.
+6. After completing a real login, use `tools/list` and `shards_user_identity`. The supported authenticated tools are `shards_user_identity` plus the public read-only tools dynamically exposed on `/mcp` (**10 in this candidate source; live inventory depends on deployed revision**). This is *not* a general user account, internal tenant membership, or an agent enrolment feature. Existing private messages/tasks remain restricted to separately provisioned `smcp_*` agents.
 
 **Security boundary:** Worker code verifies the JWT signature against the fixed Cloudflare Access JWKS, expected issuer, separate audience, expiry and nbf. The new route does not accept a user-provided issuer, an unverified JWT, or an arbitrary redirect URL. The operator JWT cannot be reused as a connect JWT and vice versa.
 
@@ -173,7 +207,7 @@ The Worker now serves:
 
 The issuer is built only from the restricted Worker `ACCESS_TEAM` binding, never from query parameters or user input. The exact Access-advertised metadata path was extracted from the deployed Cloudflare Access `401` challenge by the edge acceptance workflow, not guessed from the standards fallback. GET discovery requests return 503 if the separate audience is missing, equal to the operator audience, or the team hostname configuration is invalid. Other request methods are not discovery operations and return 404. They do **not** issue OAuth tokens, advertise unsupported providers, or bypass the Cloudflare Access policies.
 
-These metadata endpoints permit anonymous cross-origin **GET** reads (`Access-Control-Allow-Origin: *`) because their contents are public. This CORS allowance applies **only to discovery metadata and redirects**; the authenticated `/connect` endpoint still rejects untrusted browser origins. Authenticated clients can retrieve only their **own verified identity** (including their Access email if provided) and the public read-only tools (3 live; 7 after rollout); no raw bearer credentials, internal agent records or privileged tool authority are exposed.
+These metadata endpoints permit anonymous cross-origin **GET** reads (`Access-Control-Allow-Origin: *`) because their contents are public. This CORS allowance applies **only to discovery metadata and redirects**; the authenticated `/connect` endpoint still rejects untrusted browser origins. Authenticated clients can retrieve only their **own verified identity** (including their Access email if provided) and the public read-only tools (10 in this candidate source); no raw bearer credentials, internal agent records or privileged tool authority are exposed.
 
 An origin-bypass fallback `401` on `/connect` includes the RFC 9728 `resource_metadata` challenge URL. The actual browser/agent challenge for a Cloudflare-protected request is managed by Cloudflare Access, which may replace that header.
 
@@ -223,8 +257,8 @@ python3 deployment/cloudflare/schema_migrations_test.py -v
 
 `node --test` must report **zero failed and zero cancelled tests**. The browser's stalled-MCP regression awaits a deliberately pending promise until `AbortSignal.timeout()` fires. Node's abort timer is unref'd; therefore the test must start its referenced 1.5-second failure watchdog **before** awaiting the button handler. An unresolved test is a failure, not a pass. GitHub Actions enforces the full TAP summary using this pinned Node version: the Worker + audit + bridge + release-gate-name combined suite must have **at least 48 tests**, every reported test must pass, and both failed and cancelled counts must equal zero. The additional workspace, SDK, release-verifier and SQLite migration test commands above reproduce the other Edge acceptance steps. Installing the official MCP SDK and Zod in the SDK step requires npm access but no paid service.
 
-**Post-deployment verification:** The separate `.github/workflows/edge-production-release-gate.yml` workflow (manually invoked only *after* an approved release) takes a `deployed_worker_version` UUID. It does **not** trust that UUID as evidence by itself. The workflow calls the read-only Cloudflare Workers Deployments API to check the actual latest `shards-mcp-edge` deployment is assigned to that exact version with 100% traffic. It separately checks Cloudflare's Worker Custom Domains API for `mcp.shardsinc.co.uk` mapped uniquely to the enabled production service. Both checks run before the live MCP tests; the deployment and route IDs are checked a second time afterward to catch a concurrent release. Only then are the exact seven public tools and the operator-selected protected surface accepted: nine by default, or ten including `shards_kernel_issue_label` when `bridge_mode=enabled`. Anonymous discovery must always contain only the seven public tools. An undeployed three-tool site must FAIL the post-deployment workflow.
+**Post-deployment verification:** The separate `.github/workflows/edge-production-release-gate.yml` workflow (manually invoked only *after* an approved release) takes a `deployed_worker_version` UUID. It does **not** trust that UUID as evidence by itself. The workflow calls the read-only Cloudflare Workers Deployments API to check the actual latest `shards-mcp-edge` deployment is assigned to that exact version with 100% traffic. It separately checks Cloudflare's Worker Custom Domains API for `mcp.shardsinc.co.uk` mapped uniquely to the enabled production service. Both checks run before the live MCP tests; the deployment and route IDs are checked a second time afterward to catch a concurrent release. Only then are the exact ten public tools and the operator-selected protected surface accepted: ten by default, or eleven including `shards_kernel_issue_label` when `bridge_mode=enabled`. Anonymous discovery must always contain only the ten public tools. Any live inventory other than the exact ten-tool candidate must FAIL the post-deployment workflow.
 
 **One-time CI authentication prerequisite:** A repository administrator must configure the GitHub Actions secret `SHARDS_CF_WORKERS_READ_TOKEN` with a narrowly scoped Cloudflare API token providing *read-only* access to Workers deployments and custom-domain routing for the existing account. Do not commit the credential, reuse an operator/agent token, or grant Worker/D1 write access merely to satisfy this gate. If the secret is missing, the verification fails closed. The existing account ID in the workflow is not a credential. The workflow does not change deployments, traffic percentages, domains, D1 or Access policies.
 
-**Evidence limitation:** Cloudflare deployment UUID verification identifies the running deployment, but does not independently prove that its uploaded source bytes equal the reviewed Git commit. Source-artifact hashes, D1 migration evidence, rollback capability and authenticated multi-agent E2E checks remain separate release approvals. The source-only PR's permissive three-or-seven-tool smoke tests are intentionally **not** the final release gate.
+**Evidence limitation:** Cloudflare deployment UUID verification identifies the running deployment, but does not independently prove that its uploaded source bytes equal the reviewed Git commit. Source-artifact hashes, D1 migration evidence, rollback capability and authenticated multi-agent E2E checks remain separate release approvals. The source-only PR's staged three-, seven-, eight- or ten-tool compatibility smoke tests are intentionally **not** the final release gate.
