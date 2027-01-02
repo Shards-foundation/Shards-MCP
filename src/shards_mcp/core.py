@@ -162,11 +162,13 @@ class Gateway:
             # Databases created by the first verifier-policy build predate the
             # invalidation tombstone columns; add them without touching rows.
             assignment_columns = {row["name"] for row in db.execute("PRAGMA table_info(verifier_assignments)")}
-            for column, declaration in (("invalidated", "INTEGER NOT NULL DEFAULT 0"),
-                                        ("invalidated_at", "TEXT"),
-                                        ("invalidated_reason", "TEXT")):
-                if column not in assignment_columns:
-                    db.execute(f"ALTER TABLE verifier_assignments ADD COLUMN {column} {declaration}")
+            if "invalidated" not in assignment_columns:
+                db.execute("ALTER TABLE verifier_assignments "
+                           "ADD COLUMN invalidated INTEGER NOT NULL DEFAULT 0")
+            if "invalidated_at" not in assignment_columns:
+                db.execute("ALTER TABLE verifier_assignments ADD COLUMN invalidated_at TEXT")
+            if "invalidated_reason" not in assignment_columns:
+                db.execute("ALTER TABLE verifier_assignments ADD COLUMN invalidated_reason TEXT")
 
     @contextmanager
     def read_tx(self) -> Iterator[sqlite3.Connection]:
