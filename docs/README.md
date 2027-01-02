@@ -16,6 +16,7 @@ Shards-MCP is a self-hosted, single-organisation gateway. The Python package, op
 | Contributor | [CONTRIBUTING.md](../CONTRIBUTING.md) | [Code of Conduct](../CODE_OF_CONDUCT.md), [support](../SUPPORT.md) |
 
 - [Portable skill installation](skills-distribution.md) — supported clients, explicit dry run, file integrity and safe recovery
+- [Cross-agent task delegation upgrade](task-delegation-allowlist.md) — **operator action required** before new agent-to-agent task assignments on upgraded Python gateways
 
 ## Reference library
 
@@ -25,6 +26,7 @@ Shards-MCP is a self-hosted, single-organisation gateway. The Python package, op
 - [Control matrix](compliance/controls.md), [data inventory](compliance/data-inventory.md), [publication sign-off](compliance/publication-gates.md)
 - [Contribution rules](../CONTRIBUTING.md), [governance](../GOVERNANCE.md), [license](../LICENSE), [third-party licensing](../LICENSING.md)
 - [Deployment runbook](../deploy/README.md), [Web console setup](../web/README.md), [release automation](releasing.md), [roadmap](roadmap.md)
+- [Opt-in Shards-Kernel GitHub issue-label bridge](kernel-issue-label-bridge.md) — source-only and disabled by default; requires kernel PR #162 and a private Tunnel/Access origin
 
 ## Documentation authority and release status
 
@@ -35,3 +37,5 @@ Shards-MCP is a self-hosted, single-organisation gateway. The Python package, op
 5. Unsupported A2A/MCP optional capabilities, multi-tenancy, hosted OAuth sign-in and external-effect recovery must not appear as supported features.
 
 When documentation changes, use [the documentation review procedure](../GOVERNANCE.md). Links and examples are checked by `python scripts/docs_check.py` in CI.
+
+See [native MCP authentication audit and persistence gates](native-mcp-integration.md) for the bounded implementation, OAuth design and unverified Cloud acceptance.

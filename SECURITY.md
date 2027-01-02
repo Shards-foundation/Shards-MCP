@@ -16,7 +16,7 @@ Include exact commit/version, minimal reproducible environment, affected trust b
 ## Authentication and least privilege
 
 - Local bootstrap admin credential must be high-entropy and kept on the gateway **host only**, supplied via `SHARDS_ADMIN_TOKEN` or a protected `SHARDS_ADMIN_TOKEN_FILE`. Never pass it into any MCP/IDE/LLM client or browser.
-- Host-only `shards-mcp-admin` creates individual bearer credentials in exclusive owner-only files and revokes by agent ID. The network tool surface cannot register or revoke agents.
+- Host-only `shards-mcp-admin` creates individual bearer credentials in exclusive owner-only files and revokes by agent ID. The stdio bridge and connection doctors accept the path to the scoped credential via `SHARDS_AGENT_TOKEN_FILE`. Store it outside shared project directories. The network tool surface cannot register or revoke agents.
 - Local token digests are stored in SQLite. Agents cannot enrol wildcard/admin scope; tool discovery and every tool invocation apply the authenticated principal's scopes and owner constraints.
 - Remote listener explicitly requires `SHARDS_AUTH_MODE=oauth`, an HTTPS reverse proxy, pinned trusted JWT issuer/JWKS URI, exact resource audience and separately enrolled `oauth_subject`. The gateway is a **resource server**, not an authorisation server; it does not issue code/PKCE/refresh tokens. Local agent tokens are rejected in OAuth mode.
 - Console Google/GitHub/Discord sign-in is provider-subject allowlisted; it does not authorise gateway operations or implement tenant RBAC.
@@ -26,6 +26,10 @@ Include exact commit/version, minimal reproducible environment, affected trust b
 SQLite WAL provides transactional claims and mutation-plus-audit commits **on one host**. A 64-connection limit, request timeouts and strict payload parsing reduce accidental overload, not production rate abuse. Message and task visibility is owner-scoped; `shared.*` events are untrusted broadcasts; `system.*` is operator-only.
 
 The default worker executes deterministic `echo`, `sha256` and `health` actions only, plus A2A text echo. Never interpret a received payload as shell, web, payments, deployment or trading authorisation. Claimed work cannot be cancelled/rolled back automatically. Success is `reported` until a distinct authorised verifier attests; expired leases require explicit external-effect reconciliation rather than retry.
+
+## Cloudflare Edge creation integrity
+
+The separate [Edge Worker](deployment/cloudflare/README.md) validates stored bearer grants against its enrolment rules. A task or message with an unconfirmed creation audit must remain quarantined for operator review. Preserve the original request identifier and evidence. Do not resend with a new key or insert a historical success event. Report integrity gaps privately without bearer material or message and task contents.
 
 ## Audit and backups
 

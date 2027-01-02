@@ -30,6 +30,7 @@ class ReviewCoreTests(unittest.TestCase):
         b = self.g.register(self.root, "worker", "test", [], scopes)
         self.a, self.b = self.g.authenticate(a["token"]), self.g.authenticate(b["token"])
         self.id_a, self.id_b = self.a.agent_id, self.b.agent_id
+        self.g.delegation_grant(self.root, self.id_a, self.id_b)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -109,16 +110,22 @@ class ReviewCoreTests(unittest.TestCase):
 
     def test_stdio_rejects_nonfinite_without_crashing(self):
         class FakeClient:
-            pass
+            # The credential guard now runs before canonicalization.
+            token = secrets.token_urlsafe(48)
         # Parsed nonfinite JSON must never make canonical() kill the bridge loop.
-        answer = request_line(FakeClient(), '{"jsonrpc":"2.0","id":99,"method":"ping","params":{"value":NaN}}')
+        # The double deliberately has no transport; no request may be sent.
+        client = FakeClient()
+        answer = request_line(client, '{"jsonrpc":"2.0","id":99,"method":"ping","params":{"value":NaN}}')
         self.assertEqual(json.loads(answer)["error"]["code"], -32600)
+        self.assertEqual(json.loads(answer)["id"], 99)
+        self.assertNotIn(client.token, answer)
 
 
     def test_task_creator_cannot_self_attest(self):
         origin = self.g.register(self.root, "creator-verifier", "test", [],
                                  ["task:create", "task:verify", "task:read"])
         creator = self.g.authenticate(origin["token"])
+        self.g.delegation_grant(self.root, creator.agent_id, self.id_b)
         task = self.g.task_create(creator, self.id_b, {"action": "health"}, "creator-self")["task_id"]
         self.g.task_claim(self.b, task)
         self.g.task_complete(self.b, task, True, {"ok": True})

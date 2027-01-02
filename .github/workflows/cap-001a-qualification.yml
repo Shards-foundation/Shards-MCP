@@ -1,0 +1,53 @@
+name: CAP-001A exact candidate qualification
+on:
+  pull_request:
+    branches: [main]
+    paths: ['capabilities/**', '.github/workflows/cap-001a-qualification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Candidate identity and separation
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            BASE=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
+          fi
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$BASE" != "$CANDIDATE"
+          git merge-base --is-ancestor "$BASE" HEAD
+          git rev-parse HEAD "$BASE^{commit}"
+          sha256sum capabilities/catalogue.json capabilities/schema/capability-v1.schema.json capabilities/test_catalogue.py
+          # CAP-001A is limited to static metadata and its offline qualification.
+          git diff --exit-code --name-only --no-renames "$BASE" HEAD -- . \
+            ':(exclude).github/workflows/cap-001a-qualification.yml' \
+            ':(exclude)capabilities/README.md' \
+            ':(exclude)capabilities/catalogue.json' \
+            ':(exclude)capabilities/schema/capability-v1.schema.json' \
+            ':(exclude)capabilities/test_catalogue.py'
+      - name: Offline Python qualification
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -I - <<'PY'
+          from importlib.metadata import version
+          from jsonschema import Draft202012Validator
+          installed = version("jsonschema")
+          print("jsonschema", installed)
+          if not installed.startswith("4."):
+              raise SystemExit("HOLD: offline qualification requires jsonschema 4.x")
+          PY
+          python3 -I -m unittest discover -s capabilities -p 'test_*.py' -v

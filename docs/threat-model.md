@@ -13,13 +13,17 @@
 | Malicious payload/prompt injection | Bounded JSON schema; deterministic reference worker | External custom agent may obey malicious text; enforce external policy/sandbox |
 | Message/task tampering | SQLite transactional mutations, idempotency, audit chain | Database owner can rewrite/re-hash; external immutable anchor required |
 | Repudiation | Actor-bound audit events and verifier attestations | Attestations are not independent real-world proof; custody of signing keys matters |
-| Information disclosure | Receiver/owner filtering, redacted logs, protected token files | Plaintext task/evidence in SQLite/backups; retention and encryption gaps |
+| Information disclosure | Receiver/owner filtering, redacted logs, protected credential files (owner-only mode, ownership, atomic no-follow open, fail-closed platforms) for stdio clients | Plaintext task/evidence in SQLite/backups; retention and encryption gaps; the configured credential path is metadata, not a control |
 | DoS/rate abuse | Bounded parser/connection semaphore | No robust edge quotas, WAF or per-agent rate limits |
 | SSRF/outbound abuse | Trusted JWKS URI pinned, worker URL HTTPS except loopback; no arbitrary HTTP execution | Future adapters need outbound allowlisting and DNS/rebinding tests |
 | Replay/double effects | Idempotency keys, atomic claims, expired lease quarantine | No exactly-once external effects; reconciliation required |
 | Recovery compromise | Exclusive snapshot, local verification | No off-host restore rehearsal or key escrow by default |
 | Supply chain | CI and pinned Actions, web lockfile | SBOM, dependency scanning and independent audit needed |
 | Console access | NextAuth provider subject allowlist; read-only health | No persistent tenancy, MFA enforcement, global session revocation or gateway RBAC |
+
+## Cloudflare Edge creation boundary
+
+The Edge Worker has its own bearer grants, D1 data and audit events. A successful SQL statement can affect zero rows. The creation batch therefore checks the scoped business row and its newly generated audit ID before commit, including when a trigger silently suppresses an insert. Replays require the original actor, tenant, payload and a matching creation event. Local failure injection covers missing, ignored and altered events. Deployment identity, schema parity and a trusted database operator remain external requirements. See the [Edge runbook](../deployment/cloudflare/README.md).
 
 ## Mandatory adversarial tests
 

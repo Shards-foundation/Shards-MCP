@@ -162,6 +162,7 @@ class HttpTests(unittest.TestCase):
         ]
         env = {**os.environ, "SHARDS_GATEWAY_URL": "http://127.0.0.1:%d" % self.server.server_port,
                "SHARDS_AGENT_TOKEN": self.token}
+        env.pop("SHARDS_AGENT_TOKEN_FILE", None)
         proc = subprocess.run([sys.executable, "-m", "shards_mcp.stdio"],
                               input="".join(json.dumps(req) + "\n" for req in requests),
                               capture_output=True, text=True, env=env, timeout=10)

@@ -20,7 +20,7 @@ function configuration(client: Client, transport: Transport, endpoint: string) {
       command: "shards-mcp-stdio",
       env: {
         SHARDS_GATEWAY_URL: endpoint,
-        SHARDS_AGENT_TOKEN: "<GATEWAY_ACCESS_TOKEN>",
+        SHARDS_AGENT_TOKEN_FILE: "/absolute/path/to/ide-agent.token",
       },
     };
     if (client === "vscode") return JSON.stringify({ servers: { shards: { type: "stdio", ...server } } }, null, 2);
@@ -30,7 +30,7 @@ function configuration(client: Client, transport: Transport, endpoint: string) {
       "",
       "[mcp_servers.shards.env]",
       `SHARDS_GATEWAY_URL = "${endpoint}"`,
-      'SHARDS_AGENT_TOKEN = "<GATEWAY_ACCESS_TOKEN>"',
+      'SHARDS_AGENT_TOKEN_FILE = "/absolute/path/to/ide-agent.token"',
     ].join("\n");
     return JSON.stringify({ mcpServers: { shards: server } }, null, 2);
   }
@@ -90,7 +90,7 @@ export function ConnectionHub() {
     </div>
     <p><strong>Setup:</strong> {instructions[client]}</p>
     <p className="muted">{selected.note} These examples are starting points, not verified against every IDE release.</p>
-    {transport === "stdio" && <p className="muted">Prerequisite: install the Shards MCP Python package on the same machine as the IDE, so the <code>shards-mcp-stdio</code> executable is on PATH. The gateway itself may run elsewhere.</p>}
+    {transport === "stdio" && <p className="muted">Prerequisite: install the Shards MCP Python package on the same machine as the IDE, so the <code>shards-mcp-stdio</code> executable is on PATH. Set the file path to the private credential for this IDE. Restart the bridge after rotating the credential.</p>}
     {transport === "remote" && <p className="muted">Prerequisite: the selected client must support Streamable HTTP MCP and bearer-token authentication. The gateway must be reachable from the IDE; localhost refers to the IDE machine. Off-loopback deployments require SHARDS_AUTH_MODE=oauth: enrol the identity with the admin CLI --oauth-subject option and obtain a scoped access JWT from the trusted issuer. Local agent tokens are rejected in OAuth mode.</p>}
     {!valid ? <p role="alert">Use an HTTPS gateway URL or local loopback HTTP, with no path, query or embedded credentials.</p> :
       <><pre className="snippet"><code>{snippet}</code></pre>

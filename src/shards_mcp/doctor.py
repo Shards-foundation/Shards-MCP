@@ -12,9 +12,7 @@ import json
 import math
 import os
 import re
-from pathlib import Path
 from http.client import HTTPException
-import stat
 import sys
 import time
 from typing import Any
@@ -22,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
+from .config import AgentTokenError, agent_token_from_environment
 from .core import canonical
 from .json_limits import enforce_json_depth
 from .server import MCP_PROTOCOL_VERSION, reject_nonfinite, reject_overflowing_float, reject_duplicate_properties
@@ -37,34 +36,10 @@ class DiagnosticError(Exception):
 
 
 def read_agent_token(filename: str | None = None) -> str:
-    """Load one scoped credential, failing closed on ambiguous sources."""
-    direct = os.getenv("SHARDS_AGENT_TOKEN", "")
-    source = filename or os.getenv("SHARDS_AGENT_TOKEN_FILE", "")
-    if direct and source:
-        raise DiagnosticError("configure only one agent-token source")
-    if source:
-        path = Path(source).expanduser()
-        if path.is_symlink():
-            raise DiagnosticError("agent token file must not be a symlink")
-        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                     | getattr(os, "O_NONBLOCK", 0))
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
-                raise DiagnosticError("agent token must be a regular file of at most 4096 bytes")
-            if os.name == "posix" and info.st_mode & 0o077:
-                raise DiagnosticError("agent token file must not be group/world accessible")
-            with os.fdopen(fd, "r", encoding="ascii") as stream:
-                fd = -1
-                token = stream.read(4097).strip()
-        finally:
-            if fd != -1:
-                os.close(fd)
-    else:
-        token = direct
-    if len(token) < 32:
-        raise DiagnosticError("a scoped agent token of at least 32 characters is required")
-    return token
+    try:
+        return agent_token_from_environment(filename)
+    except AgentTokenError as exc:
+        raise DiagnosticError(str(exc)) from None
 
 
 def _validate_gateway_url(value: str) -> str:
