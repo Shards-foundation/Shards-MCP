@@ -1,0 +1,31 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+site:
+  title: Shards MCP
+  structure:
+    - type: section
+      key: section-mcp-docs
+      title: Shards MCP
+      path: gateway
+      default: true
+      children:
+        - type: space
+          key: space-mcp-docs
+          title: Gateway Documentation
+          path: docs
+          default: true
+          content:
+            directory: ./docs
+            language: en
+    - type: section
+      key: section-mcp-skills
+      title: MCP Agent Skills
+      path: skills
+      children:
+        - type: space
+          key: space-mcp-skills
+          title: Agent Operating Procedures
+          path: workflows
+          default: true
+          content:
+            directory: ./skills
+            language: en

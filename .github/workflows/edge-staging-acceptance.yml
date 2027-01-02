@@ -1,0 +1,65 @@
+name: Candidate isolated staging acceptance (no deployment)
+on:
+  pull_request:
+    paths:
+      - '.gitignore'
+      - 'deployment/cloudflare/staging/**'
+      - 'deployment/cloudflare/worker.js'
+      - '.github/workflows/edge-staging-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-workerd-d1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: deployment/cloudflare/.node-version
+      - name: Verify exact candidate and runtime
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.16.0
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          echo "candidate_sha=$CANDIDATE_SHA"
+          git hash-object deployment/cloudflare/worker.js
+          sha256sum deployment/cloudflare/worker.js
+      - name: Install locked local runtime (no Cloudflare credentials)
+        run: npm ci --prefix deployment/cloudflare/staging --ignore-scripts --audit=false --fund=false
+      - name: Historical staging regressions and candidate mutation acceptance
+        run: npm test --prefix deployment/cloudflare/staging
+      - name: Build exact candidate artifacts without deployment
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          # Override the legacy builder pin only in this ephemeral checkout.
+          artifact=deployment/cloudflare/staging/artifact.mjs
+          fixture=deployment/cloudflare/staging/local-target.example.json
+          trap 'git restore -- "$artifact" "$fixture"' EXIT
+          python3 -c 'import os,re,sys; from pathlib import Path; p=Path(sys.argv[1]); s,n=re.subn(r"export const SOURCE=\x27[0-9a-f]{40}\x27;", "export const SOURCE="+chr(39)+os.environ["CANDIDATE_SHA"]+chr(39)+";", p.read_text()); assert n==1; p.write_text(s)' "$artifact"
+          # Recompute only the synthetic local fixture, never an operator approval.
+          node --input-type=module -e 'import fs from "node:fs"; import {artifact,hash} from "./deployment/cloudflare/staging/artifact.mjs"; const p=process.argv[1],a=JSON.parse(fs.readFileSync(p,"utf8")); if(a.approval_id!=="Synthetic local test approval only"||a.account_id!=="1".repeat(32)||a.subdomain!=="local")throw Error("not synthetic"); for(const [i,w] of a.workers.entries())w.artifact_sha256=hash(artifact("local",{fault:!!i}).script); fs.writeFileSync(p,JSON.stringify(a,null,2)+"\n");' "$fixture"
+          node deployment/cloudflare/staging/build.mjs --out work/candidate-staging-ci --approval deployment/cloudflare/staging/local-target.example.json
+          node --check work/candidate-staging-ci/main/worker.js
+          node --check work/candidate-staging-ci/fault/worker.js
+          python3 -c 'import hashlib,json,os; from pathlib import Path; p=Path("work/candidate-staging-ci"); m=json.loads((p/"manifest.json").read_text()); h=lambda f:hashlib.sha256(f.read_bytes()).hexdigest(); assert m["source_commit"]==os.environ["CANDIDATE_SHA"]; assert m["source_sha256"]==h(Path("deployment/cloudflare/worker.js")); assert m["artifact_sha256"]==h(p/"main/worker.js"); assert m["fault_artifact_sha256"]==h(p/"fault/worker.js"); print(json.dumps(m,sort_keys=True))'
+          sha256sum work/candidate-staging-ci/main/worker.js work/candidate-staging-ci/fault/worker.js
+          git restore -- "$artifact" "$fixture"
+          trap - EXIT
+      - name: Existing Worker and audit regression
+        run: node --test deployment/cloudflare/worker.test.mjs deployment/cloudflare/audit_atomic.test.mjs deployment/cloudflare/workspace.test.mjs deployment/cloudflare/verify_release_deployment.test.mjs
+      - name: Schema and documentation checks
+        run: |
+          python3 deployment/cloudflare/schema_migrations_test.py -v
+          python3 scripts/docs_check.py
+          python3 scripts/skillctl.py validate

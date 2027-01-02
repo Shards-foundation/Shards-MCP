@@ -5,8 +5,12 @@ Runtime intentionally stays stdlib-only; CI installs the official SDK to prove
 an independent MCP client can negotiate, discover and invoke tools over HTTP.
 """
 import asyncio
+import json
 from http.server import ThreadingHTTPServer
 import os
+import shutil
+import subprocess
+import sysconfig
 import tempfile
 import threading
 import unittest
@@ -38,6 +42,105 @@ class OfficialSdkTests(unittest.TestCase):
         self.server.server_close()
         self.worker.join(timeout=3)
         self.tmp.cleanup()
+
+    def test_stdio_with_registered_token_file(self):
+        from mcp import ClientSession
+        from mcp.client.stdio import StdioServerParameters, stdio_client
+
+        # Resolve installed entry points even when the venv is not activated.
+        scripts = sysconfig.get_path("scripts")
+        admin = shutil.which("shards-mcp-admin", path=scripts)
+        bridge = shutil.which("shards-mcp-stdio", path=scripts)
+        self.assertIsNotNone(admin)
+        self.assertIsNotNone(bridge)
+        token_file = os.path.join(self.tmp.name, "ide.token")
+        env = {**os.environ, "SHARDS_ADMIN_TOKEN": self.token,
+               "SHARDS_DB": os.path.join(self.tmp.name, "db.sqlite")}
+        env.pop("SHARDS_ADMIN_TOKEN_FILE", None)
+        enrolled = subprocess.run(
+            [admin, "register", "--name", "ide", "--provider", "sdk",
+             "--scope", "agent:read", "--token-file", token_file],
+            env=env, cwd=self.tmp.name, capture_output=True, text=True, check=True, timeout=10,
+        )
+        agent_id = json.loads(enrolled.stdout)["agent_id"]
+        server = StdioServerParameters(
+            command=bridge, cwd=self.tmp.name,
+            env={"SHARDS_GATEWAY_URL": f"http://127.0.0.1:{self.server.server_port}",
+                 "SHARDS_AGENT_TOKEN_FILE": token_file},
+        )
+
+        async def run():
+            async with stdio_client(server) as streams, ClientSession(*streams) as client:
+                handshake = await client.initialize()
+                self.assertEqual(handshake.protocol_version, "2025-11-25")
+                names = {tool.name for tool in (await client.list_tools()).tools}
+                self.assertIn("agent_identity", names)
+                self.assertNotIn("system_status", names)
+                result = await client.call_tool("agent_identity", {})
+                self.assertFalse(result.is_error)
+                self.assertEqual(result.structured_content["agent_id"], agent_id)
+                self.assertEqual(result.structured_content["scopes"], ["agent:read"])
+
+        asyncio.run(asyncio.wait_for(run(), timeout=20))
+
+    def test_stdio_sdk_error_canary(self):
+        from shards_mcp.stdio import request_line
+        from shards_mcp.worker import AgentClient
+        from unittest.mock import patch
+        token = "smcp_" + secrets.token_urlsafe(32)
+        client = AgentClient("http://127.0.0.1:1", token)
+        with patch.object(client.opener, "open", side_effect=RuntimeError(token)):
+            result = request_line(client, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+        self.assertTrue(token not in result, "credential leak detected")
+        self.assertIn("error", json.loads(result))
+
+
+    def test_stdio_official_sdk_exception_boundary(self):
+        """Real SDK session and subprocess; only the upstream opener is mocked."""
+        from mcp import ClientSession
+        from mcp.client.stdio import StdioServerParameters, stdio_client
+        from pathlib import Path
+        import sys
+        from unittest.mock import Mock
+        from test_stdio_credentials import assert_no_credential_leak
+
+        token = "smcp_" + secrets.token_urlsafe(32)
+        script = (
+            "import os\n"
+            "from unittest.mock import patch\n"
+            "from shards_mcp.worker import AgentClient\n"
+            "from shards_mcp.stdio import main\n"
+            "original = AgentClient.__init__\n"
+            "def init(self, *args, **kwargs):\n"
+            "    original(self, *args, **kwargs)\n"
+            "    self.opener.open = lambda *a, **k: fail()\n"
+            "def fail():\n"
+            "    raise RuntimeError(os.environ['SHARDS_AGENT_TOKEN'])\n"
+            "with patch.object(AgentClient, '__init__', init):\n"
+            "    main()\n"
+        )
+        server = StdioServerParameters(
+            command=sys.executable, args=["-c", script], cwd=self.tmp.name,
+            env={"SHARDS_GATEWAY_URL": "http://127.0.0.1:1",
+                 "SHARDS_AGENT_TOKEN": token, "SHARDS_AGENT_TOKEN_FILE": ""},
+        )
+        stderr_path = Path(self.tmp.name) / "sdk-stderr"
+        observed = []
+        async def run(errlog):
+            async with stdio_client(server, errlog=errlog) as streams:
+                async with ClientSession(*streams) as client:
+                    try:
+                        await client.initialize()
+                    except Exception as exc:
+                        observed.append(str(exc))
+                        self.assertIn("Gateway request failed", str(exc))
+                    else:
+                        self.fail("mock upstream failure did not reach SDK")
+        with stderr_path.open("w+") as errlog:
+            asyncio.run(asyncio.wait_for(run(errlog), timeout=20))
+            errlog.seek(0)
+            observed.append(errlog.read())
+        assert_no_credential_leak(self, token, *observed)
 
     def test_official_client_handshake_tools_and_call(self):
         async def run():

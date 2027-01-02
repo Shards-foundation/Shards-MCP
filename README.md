@@ -1,3 +1,9 @@
+<p align="center">
+  <img src="./shards-mcp-banner.jpg"
+       alt="Shards-MCP Gateway"
+       width="100%" />
+</p>
+
 # Shards-MCP Gateway
 
 [![Python CI](https://github.com/Shards-foundation/Shards-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/Shards-foundation/Shards-MCP/actions/workflows/ci.yml) [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -101,7 +107,7 @@ The demo uses a **temporary** SQLite database, unique creator/worker/verifier id
 
 ## Connect an AI client
 
-- **Local IDE / CLI:** install the package, set `SHARDS_GATEWAY_URL` and a separately issued `SHARDS_AGENT_TOKEN` in protected runtime settings, then configure `shards-mcp-stdio`.
+- **Local IDE / CLI:** configure `shards-mcp-stdio` with the gateway URL and `SHARDS_AGENT_TOKEN_FILE` pointing to the scoped credential issued for that client. See the [copyable stdio configuration](docs/interoperability.md#desktop-and-cli-mcp-clients).
 - **Remote IDE / ChatGPT:** must have public HTTPS, an external trusted OAuth issuer issuing signed JWTs for the configured resource audience, an enrolled `--oauth-subject` and actual client verification. The host CLI **does not** issue remote OAuth access tokens.
 - **Web console:** `web/` supports Google/GitHub/Discord sign-in for explicitly allowlisted identities only. This is **not gateway authorisation**, public tenancy, or ChatGPT sign-in. No browser gets the bootstrap secret.
 

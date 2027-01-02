@@ -1,0 +1,481 @@
+[
+  {
+    "schema_version": "1.0",
+    "capability_id": "graphify",
+    "lane": "A",
+    "transport": "mcp_http",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "github",
+    "lane": "A",
+    "transport": "rest",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "gitdiagram",
+    "lane": "A",
+    "transport": "mcp_http",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "gitbook",
+    "lane": "A",
+    "transport": "rest",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "cloudflare",
+    "lane": "A",
+    "transport": "rest",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "posthog",
+    "lane": "A",
+    "transport": "rest",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "sentry",
+    "lane": "A",
+    "transport": "mcp_http",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "udbmcp",
+    "lane": "A",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "mcp-alchemy",
+    "lane": "A",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "google-mcp-toolbox",
+    "lane": "A",
+    "transport": "mcp_http",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "playwright-inspect",
+    "lane": "B",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "scrapling",
+    "lane": "B",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "apify",
+    "lane": "B",
+    "transport": "mcp_http",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "cortex",
+    "lane": "B",
+    "transport": "unresolved",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "phorvec",
+    "lane": "B",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "slack-read",
+    "lane": "B",
+    "transport": "mcp_http",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "gmail-smtp-send",
+    "lane": "B",
+    "transport": "unresolved",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "slack-send",
+    "lane": "B",
+    "transport": "mcp_http",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "anthropic-srt",
+    "lane": "C",
+    "transport": "local_cli",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "container-mcp",
+    "lane": "C",
+    "transport": "unresolved",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "database-write",
+    "lane": "C",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "playwright-submit",
+    "lane": "C",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "agent-actions",
+    "lane": "C",
+    "transport": "unresolved",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": true,
+    "required_scopes": [
+      "task:read",
+      "task:claim",
+      "task:update",
+      "checkpoint:write"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "capability_id": "epistemic-guard",
+    "lane": "D",
+    "transport": "stdio",
+    "placement": "external_worker",
+    "status": "described",
+    "automatic_installation": false,
+    "automatic_execution": false,
+    "kernel_required": false,
+    "required_scopes": [
+      "audit:read",
+      "task:read",
+      "task:verify"
+    ],
+    "qualification": {
+      "state": "HOLD"
+    }
+  }
+]

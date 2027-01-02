@@ -10,7 +10,7 @@ This is an implementation specification, not a claim of independent MCP/A2A cert
 | --- | --- | --- |
 | HTTP gateway | `shards-mcp`, `POST /mcp` | Authenticates all tool requests; persists state via SQLite WAL |
 | REST adapter | `GET /v1/tools`, `POST /v1/tools/{name}` | Same dispatcher and scoped permissions |
-| Local stdio bridge | `shards-mcp-stdio` | Forwards to one authenticated HTTP gateway; credentials via env |
+| Local stdio bridge | `shards-mcp-stdio` | Forwards to one authenticated HTTP gateway using a scoped token from a private file or the client environment |
 | A2A adapter | `/a2a/agents/{agent_id}` | Opt-in constrained v1.0 text-task delegation |
 | Reference worker | `shards-worker` | Restricted `echo` / `sha256` / `health` or A2A text echo |
 | Scheduler | `shards-scheduler` | One host process; interval tick and lease quarantine |

@@ -114,10 +114,15 @@ class ReviewCoreTests(unittest.TestCase):
 
     def test_stdio_rejects_nonfinite_without_crashing(self):
         class FakeClient:
-            pass
+            # The credential guard now runs before canonicalization.
+            token = secrets.token_urlsafe(48)
         # Parsed nonfinite JSON must never make canonical() kill the bridge loop.
-        answer = request_line(FakeClient(), '{"jsonrpc":"2.0","id":99,"method":"ping","params":{"value":NaN}}')
+        # The double deliberately has no transport; no request may be sent.
+        client = FakeClient()
+        answer = request_line(client, '{"jsonrpc":"2.0","id":99,"method":"ping","params":{"value":NaN}}')
         self.assertEqual(json.loads(answer)["error"]["code"], -32600)
+        self.assertEqual(json.loads(answer)["id"], 99)
+        self.assertNotIn(client.token, answer)
 
 
     def test_task_creator_cannot_self_attest(self):
